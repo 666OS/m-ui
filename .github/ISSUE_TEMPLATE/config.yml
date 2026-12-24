@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, deployment help & ideas
+    url: https://github.com/666OS/m-ui/discussions
+    about: Ask questions, share ideas, or get deployment help in Discussions.
+  - name: Security vulnerability (private report)
+    url: https://github.com/666OS/m-ui/blob/main/SECURITY.md
+    about: Do not disclose security vulnerabilities publicly; follow our private reporting instructions.

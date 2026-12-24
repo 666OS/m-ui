@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a reproducible bug in m-ui
+labels:
+  - bug
+body:
+  - type: input
+    id: mui_version
+    attributes:
+      label: m-ui version
+      placeholder: e.g. v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: mihomo_version
+    attributes:
+      label: Mihomo version
+      placeholder: e.g. v1.19.36
+    validations:
+      required: false
+  - type: input
+    id: os_arch
+    attributes:
+      label: OS & architecture
+      placeholder: e.g. Debian 12 / linux/amd64
+    validations:
+      required: true
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Install method
+      options:
+        - install.sh
+        - Manual binary
+        - Build from source
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce & Expected vs Actual
+      description: Briefly describe how to trigger the issue, what you expected, and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / m-ui doctor output
+      description: Please redact passwords, API tokens, subscription links, random panel paths, and real IP addresses before submitting.
+      render: text
+    validations:
+      required: false

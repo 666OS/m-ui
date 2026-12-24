@@ -1,0 +1,26 @@
+name: Feature request
+description: Propose a new feature or enhancement for m-ui
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use case
+      description: What problem are you trying to solve or what workflow is missing?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior or interface you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context / Non-goals
+      description: Any constraints, alternatives considered, or things explicitly out of scope.
+    validations:
+      required: false
