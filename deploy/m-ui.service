@@ -1,0 +1,43 @@
+[Unit]
+Description=m-ui Mihomo Server Control Panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=m-ui
+Group=m-ui
+ExecStart=/usr/local/bin/m-ui serve --data-dir /var/lib/m-ui --socket-dir /run/m-ui --listen 127.0.0.1:26660 --mihomo-bin /var/lib/m-ui/bin/mihomo
+Restart=on-failure
+RestartSec=3s
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+
+# High file descriptor limit for proxy workloads
+LimitNOFILE=1000000
+
+# Least-privilege binding to ports < 1024 (e.g. 443) and filesystem hardening
+UMask=0077
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictSUIDSGID=true
+
+# StateDirectory/RuntimeDirectory stay writable under ProtectSystem=strict
+# (data dir holds SQLite, backups, certs, config, and logs)
+StateDirectory=m-ui
+StateDirectoryMode=0700
+RuntimeDirectory=m-ui
+RuntimeDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

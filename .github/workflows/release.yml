@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate release tag
+        id: tag_meta
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            echo "error: invalid release tag '${TAG}'" >&2
+            exit 1
+          fi
+          if [[ "${TAG}" == *-* ]]; then
+            echo "is_prerelease=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "is_prerelease=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web UI
+        working-directory: web
+        run: npm ci && npm run build
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build Linux binaries
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG}"
+          if [[ ! "${VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            VERSION="dev"
+          fi
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 \
+            go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" \
+            -o dist/m-ui-linux-amd64 ./cmd/m-ui
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+            go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" \
+            -o dist/m-ui-linux-arm64 ./cmd/m-ui
+          gzip -n -9 dist/m-ui-linux-amd64 dist/m-ui-linux-arm64
+          cp deploy/install.sh dist/install.sh
+
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: sha256sum m-ui-linux-amd64.gz m-ui-linux-arm64.gz install.sh > SHA256SUMS
+
+      - name: Extract release notes
+        id: release_notes
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess
+
+          tag = os.environ["TAG"].strip()
+          repo = os.environ["REPO"].strip()
+          bare = tag[1:] if tag.startswith("v") else tag
+          out_path = pathlib.Path("dist/release-notes.md")
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+
+          def set_has_notes(val: str) -> None:
+              if gh_out:
+                  with open(gh_out, "a", encoding="utf-8") as f:
+                      f.write(f"has_notes={val}\n")
+
+          cl = pathlib.Path("CHANGELOG.md")
+          if not cl.is_file():
+              set_has_notes("false")
+              raise SystemExit(0)
+
+          heading_re = re.compile(
+              rf"^##\s+\[?v?{re.escape(bare)}\]?(?:\s+-\s+\d{{4}}-\d{{2}}-\d{{2}})?\s*$"
+          )
+          lines = cl.read_text(encoding="utf-8").splitlines()
+          captured = []
+          in_section = False
+          for line in lines:
+              if in_section:
+                  if line.startswith("## "):
+                      break
+                  captured.append(line)
+              elif heading_re.match(line):
+                  in_section = True
+
+          body = "\n".join(captured).strip()
+          if not body:
+              set_has_notes("false")
+              raise SystemExit(0)
+
+          prev = ""
+          proc = subprocess.run(
+              ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+              capture_output=True,
+              text=True,
+          )
+          if proc.returncode == 0:
+              prev = proc.stdout.strip()
+
+          if prev:
+              changelog_url = f"https://github.com/{repo}/compare/{prev}...{tag}"
+          else:
+              changelog_url = f"https://github.com/{repo}/commits/{tag}"
+
+          out_path.parent.mkdir(parents=True, exist_ok=True)
+          out_path.write_text(f"{body}\n\n**Full Changelog**: {changelog_url}\n", encoding="utf-8")
+          set_has_notes("true")
+          PY
+
+      - name: Publish GitHub Release (from CHANGELOG)
+        if: startsWith(github.ref, 'refs/tags/') && steps.release_notes.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          body_path: dist/release-notes.md
+          prerelease: ${{ steps.tag_meta.outputs.is_prerelease == 'true' }}
+          files: |
+            dist/m-ui-linux-amd64.gz
+            dist/m-ui-linux-arm64.gz
+            dist/SHA256SUMS
+            dist/install.sh
+
+      - name: Publish GitHub Release (auto-generated notes)
+        if: startsWith(github.ref, 'refs/tags/') && steps.release_notes.outputs.has_notes != 'true'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ steps.tag_meta.outputs.is_prerelease == 'true' }}
+          files: |
+            dist/m-ui-linux-amd64.gz
+            dist/m-ui-linux-arm64.gz
+            dist/SHA256SUMS
+            dist/install.sh

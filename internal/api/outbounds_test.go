@@ -1,0 +1,169 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/666OS/m-ui/internal/protocol"
+	"github.com/666OS/m-ui/internal/service"
+	"github.com/666OS/m-ui/internal/store"
+)
+
+func TestOutboundsAPIAndReferenceProtection(t *testing.T) {
+	ts, app, stubCtrl, initPW := newTestServer(t)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/outbounds")
+	if err != nil {
+		t.Fatalf("unauth GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated, got %d", resp.StatusCode)
+	}
+
+	cookie := loginAndChangePassword(t, ts, initPW)
+
+	resp, _ = doJSON(t, ts, http.MethodPost, "/api/outbounds", map[string]any{
+		"name": "global",
+		"type": "direct",
+	}, cookie)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on reserved name, got %d", resp.StatusCode)
+	}
+
+	resp, createEnv := doJSON(t, ts, http.MethodPost, "/api/outbounds", map[string]any{
+		"name":        "out-1",
+		"type":        "direct",
+		"enabled":     true,
+		"note":        "primary",
+		"config_json": `{"udp":true,"interface_name":"eth0","routing_mark":100}`,
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 create, got %d (%+v)", resp.StatusCode, createEnv)
+	}
+	var created store.Outbound
+	_ = json.Unmarshal(createEnv.Data, &created)
+	if created.Name != "out-1" || created.Note != "primary" || !created.Enabled {
+		t.Fatalf("unexpected created outbound: %+v", created)
+	}
+
+	resp, _ = doJSON(t, ts, http.MethodPost, "/api/outbounds", map[string]any{
+		"name": "out-1",
+		"type": "reject",
+	}, cookie)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 duplicate name, got %d", resp.StatusCode)
+	}
+
+	stubCtrl.failNext.Store(true)
+	resp, _ = doJSON(t, ts, http.MethodPut, "/api/outbounds/"+strconv.FormatInt(created.ID, 10), map[string]any{
+		"name":        "out-1",
+		"type":        "direct",
+		"enabled":     true,
+		"note":        "bad-reload",
+		"config_json": `{"udp":true,"interface_name":"eth9","routing_mark":100}`,
+	}, cookie)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502 on reload fail, got %d", resp.StatusCode)
+	}
+
+	got, err := app.GetOutbound(context.Background(), created.ID)
+	if err != nil || got.Note != "primary" || !strings.Contains(got.ConfigJSON, `"eth0"`) {
+		t.Fatalf("expected rolled back to primary/eth0, got %+v err=%v", got, err)
+	}
+
+	resp, _ = doJSON(t, ts, http.MethodPatch, "/api/outbounds/"+strconv.FormatInt(created.ID, 10)+"/enabled", map[string]any{"enabled": false}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 disable, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, ts, http.MethodPatch, "/api/outbounds/"+strconv.FormatInt(created.ID, 10)+"/enabled", map[string]any{"enabled": false}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 idempotent disable, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, ts, http.MethodPatch, "/api/outbounds/"+strconv.FormatInt(created.ID, 10)+"/enabled", map[string]any{"enabled": true}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 re-enable, got %d", resp.StatusCode)
+	}
+
+	if _, err := app.ReplaceRules(context.Background(), service.RuleSet{Rules: []protocol.RuleSpec{
+		{Enabled: true, Type: protocol.RuleDomain, Payload: "in-ss-ref", Outbound: "out-1"},
+	}}); err != nil {
+		t.Fatalf("ReplaceRules ref: %v", err)
+	}
+	resp, delEnv := doJSON(t, ts, http.MethodDelete, "/api/outbounds/"+strconv.FormatInt(created.ID, 10), nil, cookie)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(delEnv.Message, "in-ss-ref") {
+		t.Fatalf("expected 409 mentioning in-ss-ref, got %d %+v", resp.StatusCode, delEnv)
+	}
+
+	resp, schemaEnv := doJSON(t, ts, http.MethodGet, "/api/protocols/schemas", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/protocols/schemas failed: %d", resp.StatusCode)
+	}
+	var schemas []map[string]any
+	_ = json.Unmarshal(schemaEnv.Data, &schemas)
+	if len(schemas) != len(protocol.All()) {
+		t.Fatalf("expected %d schemas, got %d", len(protocol.All()), len(schemas))
+	}
+}
+
+func TestOutboundSchemasAPI(t *testing.T) {
+	ts, _, _, initPW := newTestServer(t)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/outbounds/schemas")
+	if err != nil {
+		t.Fatalf("unauth GET /api/outbounds/schemas: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated, got %d", resp.StatusCode)
+	}
+
+	cookie := loginAndChangePassword(t, ts, initPW)
+
+	resp, env := doJSON(t, ts, http.MethodGet, "/api/outbounds/schemas", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/outbounds/schemas failed: %d (%+v)", resp.StatusCode, env)
+	}
+
+	var got protocol.OutboundSchema
+	if err := json.Unmarshal(env.Data, &got); err != nil {
+		t.Fatalf("unmarshal OutboundSchema: %v", err)
+	}
+	want := protocol.OutboundSchemas()
+	if len(got.Types) != 15 || len(got.Types) != len(want.Types) {
+		t.Fatalf("expected 15 outbound types, got %d (want %d)", len(got.Types), len(want.Types))
+	}
+	if len(got.Fingerprints) != len(want.Fingerprints) || len(got.Fingerprints) == 0 {
+		t.Fatalf("fingerprints mismatch: got %v want %v", got.Fingerprints, want.Fingerprints)
+	}
+	if len(got.SSCiphers) != len(want.SSCiphers) || len(got.SSCiphers) == 0 {
+		t.Fatalf("ss_ciphers mismatch: got %v want %v", got.SSCiphers, want.SSCiphers)
+	}
+
+	var raw struct {
+		Types []map[string]any `json:"types"`
+	}
+	if err := json.Unmarshal(env.Data, &raw); err != nil {
+		t.Fatalf("unmarshal raw types: %v", err)
+	}
+	requiredKeys := []string{
+		"type", "label", "has_server", "default_port",
+		"security_modes", "default_security", "transports", "default_transport",
+		"supports_auth", "supports_uuid", "supports_alter_id", "supports_password",
+		"supports_udp", "default_udp", "supports_flow", "supports_cipher",
+		"supports_client_fingerprint", "supports_alpn",
+	}
+	for _, entry := range raw.Types {
+		for _, k := range requiredKeys {
+			if _, ok := entry[k]; !ok {
+				t.Fatalf("outbound schema entry %v missing required key %q", entry["type"], k)
+			}
+		}
+	}
+}

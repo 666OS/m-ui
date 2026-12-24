@@ -1,0 +1,44 @@
+# Go build & test artifacts
+/m-ui
+/dist/
+/bin/
+*.exe
+*.test
+*.out
+coverage.*
+/scripts/
+
+# Frontend (Node / Vite)
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# Runtime state, databases & secrets
+.env
+.env.*
+!.env.example
+.initial-admin-password
+*.db
+*.db-wal
+*.db-shm
+*.sock
+*.log
+*.key
+*.pem
+
+# Local workspace
+/.local/
+
+# OS & editor
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*.bak
+*.tmp
+*~
