@@ -44,6 +44,7 @@ type FieldSchema struct {
 type CertRef struct {
 	ID                int64
 	Source            string
+	SelfSigned        bool
 	CertPath          string
 	KeyPath           string
 	FingerprintSHA256 string

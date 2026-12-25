@@ -652,10 +652,7 @@ func fillMissingCreateDefaults(protoName, configJSON string) (string, error) {
 	changed := false
 	if env.Security.Mode == protocol.SecurityReality {
 		if env.Security.Reality == nil {
-			env.Security.Reality = &protocol.RealitySpec{
-				Dest:        "www.microsoft.com:443",
-				ServerNames: []string{"www.microsoft.com"},
-			}
+			env.Security.Reality = &protocol.RealitySpec{}
 			changed = true
 		}
 		if strings.TrimSpace(env.Security.Reality.PrivateKey) == "" {
@@ -757,9 +754,10 @@ func (a *App) CreateInbound(ctx context.Context, in store.Inbound) (store.Inboun
 				return store.Inbound{}, listErr
 			}
 			if len(existingCerts) == 0 {
-				cn := "localhost"
+				cn := cert.DefaultCommonName
 				if val, ok, err := a.store.GetSetting(ctx, store.SettingPublicHost); err == nil && ok {
-					if host := strings.TrimSpace(val); host != "" {
+					host := strings.Trim(strings.TrimSpace(NormalizePublicHost(val)), "[]")
+					if host != "" && net.ParseIP(host) == nil && !strings.EqualFold(strings.TrimSuffix(host, "."), cert.DefaultCommonName) {
 						cn = host
 					}
 				}
@@ -1097,6 +1095,20 @@ func (a *App) CreateUserWithLimits(ctx context.Context, username, note string, e
 	return a.store.CreateUserWithLimits(ctx, strings.TrimSpace(username), note, enabled, q, e)
 }
 
+type UserUpdateInput struct {
+	ID          int64
+	Username    string
+	Note        string
+	Enabled     bool
+	SetQuota    bool
+	QuotaBytes  *int64
+	SetExpires  bool
+	ExpiresAt   *int64
+	ResetDay    *int
+	SetInbounds bool
+	InboundIDs  []int64
+}
+
 func (a *App) UpdateUser(ctx context.Context, id int64, username, note string, enabled bool) (store.User, error) {
 	return a.UpdateUserWithLimits(ctx, id, username, note, enabled, false, nil, false, nil)
 }
@@ -1109,18 +1121,34 @@ func (a *App) UpdateUserWithLimits(
 	setQuota bool, quotaBytes *int64,
 	setExpires bool, expiresAt *int64,
 ) (store.User, error) {
+	return a.UpdateUserAtomic(ctx, UserUpdateInput{
+		ID:         id,
+		Username:   username,
+		Note:       note,
+		Enabled:    enabled,
+		SetQuota:   setQuota,
+		QuotaBytes: quotaBytes,
+		SetExpires: setExpires,
+		ExpiresAt:  expiresAt,
+	})
+}
+
+func (a *App) UpdateUserAtomic(ctx context.Context, in UserUpdateInput) (store.User, error) {
+	if in.ResetDay != nil && (*in.ResetDay < 0 || *in.ResetDay > 31) {
+		return store.User{}, errs.New(errs.CodeValidationError, "reset_day must be between 0 and 31", "use 0 to disable monthly reset or 1..31 for day of month (UTC)", nil)
+	}
 	a.mu.Lock()
-	prev, err := a.store.GetUser(ctx, id)
+	prev, err := a.store.GetUser(ctx, in.ID)
 	if err != nil {
 		a.mu.Unlock()
 		return store.User{}, err
 	}
 	next := prev
-	if username != "" {
-		next.Username = strings.TrimSpace(username)
+	if in.Username != "" {
+		next.Username = strings.TrimSpace(in.Username)
 	}
-	next.Note = note
-	next.Enabled = enabled
+	next.Note = in.Note
+	next.Enabled = in.Enabled
 	if next.Username != prev.Username {
 		if err := a.ensureUserNotReferenced(ctx, prev.Username, "rename"); err != nil {
 			a.mu.Unlock()
@@ -1128,21 +1156,27 @@ func (a *App) UpdateUserWithLimits(
 		}
 	}
 
-	if setQuota {
-		q, _, err := validateUserLimits(quotaBytes, nil)
+	if in.SetQuota {
+		q, _, err := validateUserLimits(in.QuotaBytes, nil)
 		if err != nil {
 			a.mu.Unlock()
 			return store.User{}, err
 		}
 		next.QuotaBytes = q
 	}
-	if setExpires {
-		_, e, err := validateUserLimits(nil, expiresAt)
+	if in.SetExpires {
+		_, e, err := validateUserLimits(nil, in.ExpiresAt)
 		if err != nil {
 			a.mu.Unlock()
 			return store.User{}, err
 		}
 		next.ExpiresAt = e
+	}
+	if in.ResetDay != nil {
+		next.ResetDay = *in.ResetDay
+		if prev.ResetDay == 0 && *in.ResetDay > 0 && prev.LastResetAt == 0 {
+			next.LastResetAt = time.Now().UTC().Unix()
+		}
 	}
 
 	if next.Enabled {
@@ -1155,13 +1189,31 @@ func (a *App) UpdateUserWithLimits(
 		next.DisabledReason = "manual"
 	}
 
-	updated, err := a.store.UpdateUser(ctx, next)
+	var (
+		prevBindings []store.InboundUserRecord
+		nextBindings []store.InboundUserRecord
+		removedNames []string
+	)
+	if in.SetInbounds {
+		prevBindings, err = a.store.ListUserInboundBindings(ctx, in.ID)
+		if err != nil {
+			a.mu.Unlock()
+			return store.User{}, err
+		}
+		nextBindings, removedNames, err = a.buildNextUserBindingsLocked(ctx, in.ID, next.Username, prevBindings, in.InboundIDs)
+		if err != nil {
+			a.mu.Unlock()
+			return store.User{}, err
+		}
+	}
+
+	updated, err := a.store.UpdateUserWithBindingsTx(ctx, next, in.SetInbounds, nextBindings)
 	if err != nil {
 		a.mu.Unlock()
 		return store.User{}, err
 	}
 	if err := a.applyLocked(ctx, true); err != nil {
-		if _, rbErr := a.store.UpdateUser(ctx, prev); rbErr != nil {
+		if _, rbErr := a.store.UpdateUserWithBindingsTx(ctx, prev, in.SetInbounds, prevBindings); rbErr != nil {
 			a.mu.Unlock()
 			return store.User{}, errs.New(errs.CodeConfigRollback, fmt.Sprintf("reload failed (%v) and DB rollback failed (%v)", err, rbErr), "inspect database and restart m-ui", err)
 		}
@@ -1170,7 +1222,9 @@ func (a *App) UpdateUserWithLimits(
 	}
 	var kickIDs []string
 	if !next.Enabled || next.Username != prev.Username {
-		kickIDs = a.collector.ActiveConnIDsByUser(id)
+		kickIDs = a.collector.ActiveConnIDsByUser(in.ID)
+	} else if len(removedNames) > 0 {
+		kickIDs = a.collector.ActiveConnIDsByUserAndInbounds(in.ID, removedNames)
 	}
 	a.mu.Unlock()
 	a.kickConnections(ctx, kickIDs)
@@ -1463,19 +1517,13 @@ func (a *App) SubscriptionUserInfo(ctx context.Context, token string) (string, b
 	return fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", u.TrafficUp, u.TrafficDown, total, expire), true, nil
 }
 
-func (a *App) ReplaceUserInbounds(ctx context.Context, userID int64, inboundIDs []int64) ([]store.InboundUserRecord, error) {
-	a.mu.Lock()
-
-	user, err := a.store.GetUser(ctx, userID)
-	if err != nil {
-		a.mu.Unlock()
-		return nil, err
-	}
-	prevBindings, err := a.store.ListUserInboundBindings(ctx, userID)
-	if err != nil {
-		a.mu.Unlock()
-		return nil, err
-	}
+func (a *App) buildNextUserBindingsLocked(
+	ctx context.Context,
+	userID int64,
+	username string,
+	prevBindings []store.InboundUserRecord,
+	inboundIDs []int64,
+) ([]store.InboundUserRecord, []string, error) {
 	prevMap := make(map[int64]store.InboundUserRecord, len(prevBindings))
 	for _, b := range prevBindings {
 		prevMap[b.InboundID] = b
@@ -1498,24 +1546,31 @@ func (a *App) ReplaceUserInbounds(ctx context.Context, userID int64, inboundIDs 
 	nextBindings := make([]store.InboundUserRecord, 0, len(want))
 	for id := range want {
 		if existing, ok := prevMap[id]; ok {
+			if existing.Username != username {
+				in, err := a.store.GetInbound(ctx, id)
+				if err != nil {
+					return nil, nil, err
+				}
+				existing.Username = username
+				if in.Protocol != protocol.TypeTUIC {
+					existing.InboundKey = username
+				}
+			}
 			nextBindings = append(nextBindings, existing)
 			continue
 		}
 		in, err := a.store.GetInbound(ctx, id)
 		if err != nil {
-			a.mu.Unlock()
-			return nil, err
+			return nil, nil, err
 		}
 		if in.Protocol == protocol.TypeSnell {
 			boundIDs, err := a.store.ListInboundUserIDs(ctx, id)
 			if err != nil {
-				a.mu.Unlock()
-				return nil, err
+				return nil, nil, err
 			}
 			for _, uid := range boundIDs {
 				if uid != userID {
-					a.mu.Unlock()
-					return nil, errs.New(
+					return nil, nil, errs.New(
 						errs.CodeConflict,
 						"snell inbound is already bound to another user",
 						"unbind the existing user or create another snell inbound",
@@ -1526,21 +1581,40 @@ func (a *App) ReplaceUserInbounds(ctx context.Context, userID int64, inboundIDs 
 		}
 		proto, err := protocol.Get(in.Protocol)
 		if err != nil {
-			a.mu.Unlock()
-			return nil, err
+			return nil, nil, err
 		}
-		inKey, credJSON, err := proto.GenerateCredential(user.Username, in.ConfigJSON)
+		inKey, credJSON, err := proto.GenerateCredential(username, in.ConfigJSON)
 		if err != nil {
-			a.mu.Unlock()
-			return nil, err
+			return nil, nil, err
 		}
 		nextBindings = append(nextBindings, store.InboundUserRecord{
 			InboundID:      id,
 			UserID:         userID,
-			Username:       user.Username,
+			Username:       username,
 			InboundKey:     inKey,
 			CredentialJSON: credJSON,
 		})
+	}
+	return nextBindings, removedNames, nil
+}
+
+func (a *App) ReplaceUserInbounds(ctx context.Context, userID int64, inboundIDs []int64) ([]store.InboundUserRecord, error) {
+	a.mu.Lock()
+
+	user, err := a.store.GetUser(ctx, userID)
+	if err != nil {
+		a.mu.Unlock()
+		return nil, err
+	}
+	prevBindings, err := a.store.ListUserInboundBindings(ctx, userID)
+	if err != nil {
+		a.mu.Unlock()
+		return nil, err
+	}
+	nextBindings, removedNames, err := a.buildNextUserBindingsLocked(ctx, userID, user.Username, prevBindings, inboundIDs)
+	if err != nil {
+		a.mu.Unlock()
+		return nil, err
 	}
 
 	if err := a.store.ReplaceUserInboundBindingsTx(ctx, userID, nextBindings); err != nil {

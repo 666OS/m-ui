@@ -49,6 +49,7 @@ export default function UsersView({
   const [linksHint, setLinksHint] = useState("");
   const [confirmResetToken, setConfirmResetToken] = useState(false);
   const [boundIds, setBoundIds] = useState<number[]>([]);
+  const [bindingsLoaded, setBindingsLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [qr, setQr] = useState<{ title: string; value: string } | null>(null);
   const [expandedURIs, setExpandedURIs] = useState<Record<number, boolean>>({});
@@ -57,9 +58,7 @@ export default function UsersView({
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmResetTraffic, setConfirmResetTraffic] = useState(false);
-  const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState("");
-  const [editingLimits, setEditingLimits] = useState(false);
   const [quotaDraft, setQuotaDraft] = useState("");
   const [expiresDraft, setExpiresDraft] = useState("");
   const [resetDayDraft, setResetDayDraft] = useState("0");
@@ -81,6 +80,7 @@ export default function UsersView({
   useEffect(() => {
     if (!managing) {
       setBoundIds([]);
+      setBindingsLoaded(false);
       setDrawerErr("");
       setDrawerHint("");
       return;
@@ -88,8 +88,7 @@ export default function UsersView({
     let cancelled = false;
     setConfirmDelete(false);
     setConfirmResetTraffic(false);
-    setEditingNote(false);
-    setEditingLimits(false);
+    setBindingsLoaded(false);
     setNoteDraft(managing.note ?? "");
     setQuotaDraft(bytesToGBInput(managing.quota_bytes));
     setExpiresDraft(unixToDateInput(managing.expires_at));
@@ -101,6 +100,7 @@ export default function UsersView({
         const detail = await api.getUser(managing.id);
         if (!cancelled) {
           setBoundIds(detail.bindings.map((b) => b.InboundID));
+          setBindingsLoaded(true);
         }
       } catch (e) {
         if (!cancelled) {
@@ -112,7 +112,8 @@ export default function UsersView({
     return () => {
       cancelled = true;
     };
-  }, [managing?.id, managing?.enabled, inbounds.length]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [managing?.id]);
 
   useEffect(() => {
     if (!hasIPv6Host && ipFamily === "ipv6") {
@@ -211,26 +212,12 @@ export default function UsersView({
     }
   };
 
-  const handleToggleInbound = async (inboundId: number) => {
-    if (!managing) return;
-    const prev = boundIds;
-    const next = boundIds.includes(inboundId)
-      ? boundIds.filter((id) => id !== inboundId)
-      : [...boundIds, inboundId];
-    setBusy(true);
-    setDrawerErr("");
-    setDrawerHint("");
-    try {
-      await api.replaceUserInbounds(managing.id, next);
-      setBoundIds(next);
-      await onRefresh();
-      onToast(t("users.bindingsUpdated"));
-    } catch (err) {
-      setBoundIds(prev);
-      setErr(err, t("users.bindingsErr"));
-    } finally {
-      setBusy(false);
-    }
+  const handleToggleInboundDraft = (inboundId: number) => {
+    setBoundIds((prev) =>
+      prev.includes(inboundId)
+        ? prev.filter((id) => id !== inboundId)
+        : [...prev, inboundId]
+    );
   };
 
   const handleResetToken = async () => {
@@ -275,41 +262,32 @@ export default function UsersView({
     }
   };
 
-  const handleSaveNote = async () => {
-    if (!managing) return;
-    setBusy(true);
-    setDrawerErr("");
-    setDrawerHint("");
-    try {
-      await api.updateUser(managing.id, managing.username, noteDraft.trim(), managing.enabled);
-      setEditingNote(false);
-      await onRefresh();
-      onToast(t("users.noteUpdatedToast"));
-    } catch (err) {
-      setErr(err, t("users.noteErr"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSaveLimits = async () => {
-    if (!managing) return;
+  const handleSaveManage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!managing || !bindingsLoaded) return;
     const quotaBytes = gbInputToBytes(quotaDraft);
     const expiresAt = dateInputToUnix(expiresDraft);
     setBusy(true);
     setDrawerErr("");
     setDrawerHint("");
     try {
-      await api.updateUser(managing.id, managing.username, managing.note ?? "", managing.enabled, {
-        quota_bytes: quotaBytes,
-        expires_at: expiresAt,
-        reset_day: Number(resetDayDraft) || 0,
-      });
-      setEditingLimits(false);
+      await api.updateUser(
+        managing.id,
+        managing.username,
+        noteDraft.trim(),
+        managing.enabled,
+        {
+          quota_bytes: quotaBytes,
+          expires_at: expiresAt,
+          reset_day: Number(resetDayDraft) || 0,
+        },
+        boundIds
+      );
+      setManageId(null);
       await onRefresh();
-      onToast(t("users.limitsUpdatedToast"));
+      onToast(t("users.updatedToast"));
     } catch (err) {
-      setErr(err, t("users.limitsErr"));
+      setErr(err, t("users.updateErr"));
     } finally {
       setBusy(false);
     }
@@ -533,7 +511,7 @@ export default function UsersView({
             if (e.target === e.currentTarget) setManageId(null);
           }}
         >
-          <div className="drawer" aria-busy={busy}>
+          <form className="drawer" aria-busy={busy} onSubmit={handleSaveManage}>
             <div className="drawer-head">
               <div className="row-nowrap" style={{ minWidth: 0 }}>
                 <UserAvatar username={managing.username} />
@@ -542,7 +520,7 @@ export default function UsersView({
                 </strong>
                 <span className={managingBadge.className}>{stateLabel(managingState)}</span>
               </div>
-              <button type="button" className="btn btn-secondary btn-xs" onClick={() => setManageId(null)}>
+              <button type="button" className="btn btn-secondary btn-xs" disabled={busy} onClick={() => setManageId(null)}>
                 {t("common.close")}
               </button>
             </div>
@@ -580,54 +558,13 @@ export default function UsersView({
                     <div className="kv-row">
                       <dt>{t("app.note")}</dt>
                       <dd style={{ flex: 1 }}>
-                        {editingNote ? (
-                          <div className="input-with-btn">
-                            <input
-                              type="text"
-                              value={noteDraft}
-                              autoFocus
-                              onChange={(e) => setNoteDraft(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  void handleSaveNote();
-                                } else if (e.key === "Escape") {
-                                  e.stopPropagation();
-                                  setEditingNote(false);
-                                  setNoteDraft(managing.note ?? "");
-                                }
-                              }}
-                              placeholder={t("users.optionalNote")}
-                            />
-                            <button type="button" className="btn btn-primary btn-xs" disabled={busy} onClick={handleSaveNote}>
-                              {t("common.save")}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-xs"
-                              onClick={() => {
-                                setEditingNote(false);
-                                setNoteDraft(managing.note ?? "");
-                              }}
-                            >
-                              {t("common.cancel")}
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="row" style={{ justifyContent: "flex-end" }}>
-                            <span className="muted text-sm">{managing.note || "—"}</span>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-xs"
-                              onClick={() => {
-                                setNoteDraft(managing.note ?? "");
-                                setEditingNote(true);
-                              }}
-                            >
-                              {t("common.edit")}
-                            </button>
-                          </div>
-                        )}
+                        <input
+                          type="text"
+                          value={noteDraft}
+                          disabled={busy}
+                          onChange={(e) => setNoteDraft(e.target.value)}
+                          placeholder={t("users.optionalNote")}
+                        />
                       </dd>
                     </div>
                     <div className="kv-row">
@@ -637,20 +574,6 @@ export default function UsersView({
                           <button type="button" className="btn btn-secondary btn-xs" disabled={busy} onClick={handleToggleEnabled}>
                             {managing.enabled ? t("common.disable") : t("common.enable")}
                           </button>
-                          {!confirmDelete ? (
-                            <button type="button" className="btn btn-secondary btn-xs" disabled={busy} onClick={() => setConfirmDelete(true)}>
-                              {t("common.delete")}
-                            </button>
-                          ) : (
-                            <>
-                              <button type="button" className="btn btn-danger btn-xs" disabled={busy} onClick={handleDelete}>
-                                {t("common.confirm")}
-                              </button>
-                              <button type="button" className="btn btn-secondary btn-xs" onClick={() => setConfirmDelete(false)}>
-                                {t("common.cancel")}
-                              </button>
-                            </>
-                          )}
                         </div>
                       </dd>
                     </div>
@@ -662,19 +585,6 @@ export default function UsersView({
                 <div className="tray-head tray-head-stack">
                   <span>{t("users.usageLimits")}</span>
                   <div className="row-nowrap">
-                    {!editingLimits && !confirmResetTraffic && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-xs"
-                        onClick={() => {
-                          setQuotaDraft(bytesToGBInput(managing.quota_bytes));
-                          setExpiresDraft(unixToDateInput(managing.expires_at));
-                          setEditingLimits(true);
-                        }}
-                      >
-                        {t("users.editLimits")}
-                      </button>
-                    )}
                     {!confirmResetTraffic ? (
                       <button
                         type="button"
@@ -689,7 +599,7 @@ export default function UsersView({
                         <button type="button" className="btn btn-danger btn-xs" disabled={busy} onClick={handleResetTraffic}>
                           {t("users.confirmReset")}
                         </button>
-                        <button type="button" className="btn btn-secondary btn-xs" onClick={() => setConfirmResetTraffic(false)}>
+                        <button type="button" className="btn btn-secondary btn-xs" disabled={busy} onClick={() => setConfirmResetTraffic(false)}>
                           {t("common.cancel")}
                         </button>
                       </>
@@ -718,91 +628,50 @@ export default function UsersView({
                       </div>
                     </div>
                   )}
-                  {editingLimits ? (
-                    <form
-                      className="pad stack"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void handleSaveLimits();
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") {
-                          e.stopPropagation();
-                          setEditingLimits(false);
-                        }
-                      }}
-                    >
-                      <div className="grid-2">
-                        <div className="field">
-                          <label htmlFor="edit-quota">{t("app.trafficQuotaGb")}</label>
-                          <input
-                            id="edit-quota"
-                            type="number"
-                            min="0"
-                            step="any"
-                            autoFocus
-                            value={quotaDraft}
-                            onChange={(e) => setQuotaDraft(e.target.value)}
-                            placeholder={t("users.unlimited")}
-                          />
-                        </div>
-                        <div className="field">
-                          <label htmlFor="edit-expires">{t("users.expirationDate")}</label>
-                          <input
-                            id="edit-expires"
-                            type="date"
-                            value={expiresDraft}
-                            onChange={(e) => setExpiresDraft(e.target.value)}
-                          />
-                          <span className="field-hint">{t("users.leaveEmptyNever")}</span>
-                        </div>
+                  <div className="pad stack">
+                    <div className="grid-2">
+                      <div className="field">
+                        <label htmlFor="edit-quota">{t("app.trafficQuotaGb")}</label>
+                        <input
+                          id="edit-quota"
+                          type="number"
+                          min="0"
+                          step="any"
+                          disabled={busy}
+                          value={quotaDraft}
+                          onChange={(e) => setQuotaDraft(e.target.value)}
+                          placeholder={t("users.unlimited")}
+                        />
                       </div>
                       <div className="field">
-                        <label htmlFor="edit-reset-day">{t("users.monthlyReset")}</label>
-                        <select
-                          id="edit-reset-day"
-                          value={resetDayDraft}
-                          onChange={(e) => setResetDayDraft(e.target.value)}
-                        >
-                          <option value="0">{t("users.resetNever")}</option>
-                          {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => (
-                            <option key={day} value={String(day)}>
-                              {t("users.resetDayOption", { day })}
-                            </option>
-                          ))}
-                        </select>
+                        <label htmlFor="edit-expires">{t("users.expirationDate")}</label>
+                        <input
+                          id="edit-expires"
+                          type="date"
+                          disabled={busy}
+                          value={expiresDraft}
+                          onChange={(e) => setExpiresDraft(e.target.value)}
+                        />
+                        <span className="field-hint">{t("users.leaveEmptyNever")}</span>
                       </div>
-                      <div className="row" style={{ justifyContent: "flex-end" }}>
-                        <button type="button" className="btn btn-secondary btn-xs" onClick={() => setEditingLimits(false)}>
-                          {t("common.cancel")}
-                        </button>
-                        <button type="submit" className="btn btn-primary btn-xs" disabled={busy}>
-                          {t("common.save")}
-                        </button>
-                      </div>
-                    </form>
-                  ) : (
-                    <dl className="kv-list">
-                      <div className="kv-row">
-                        <dt>{t("users.quota")}</dt>
-                        <dd className="text-sm tabular">
-                          {managing.quota_bytes && managing.quota_bytes > 0 ? formatBytes(managing.quota_bytes) : <span className="muted">{t("users.unlimited")}</span>}
-                        </dd>
-                      </div>
-                      <div className="kv-row">
-                        <dt>{t("users.colExpires")}</dt>
-                        <dd>{renderExpires(managing)}</dd>
-                      </div>
-                      {(managing.reset_day ?? 0) > 0 && (
-                        <div className="kv-row">
-                          <dt>{t("users.monthlyReset")}</dt>
-                          <dd className="text-sm muted">
-                            {t("users.resetsOnDay", { day: managing.reset_day ?? 0 })}
-                          </dd>
-                        </div>
-                      )}
-                    </dl>
-                  )}
+                    </div>
+                    <div className="field">
+                      <label htmlFor="edit-reset-day">{t("users.monthlyReset")}</label>
+                      <select
+                        id="edit-reset-day"
+                        disabled={busy}
+                        value={resetDayDraft}
+                        onChange={(e) => setResetDayDraft(e.target.value)}
+                      >
+                        <option value="0">{t("users.resetNever")}</option>
+                        {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => (
+                          <option key={day} value={String(day)}>
+                            {t("users.resetDayOption", { day })}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -834,9 +703,9 @@ export default function UsersView({
                             <div className="bound-item-row">
                               <input
                                 type="checkbox"
-                                disabled={busy || Boolean(lockedOwner)}
+                                disabled={busy || !bindingsLoaded || Boolean(lockedOwner)}
                                 checked={isChecked}
-                                onChange={() => handleToggleInbound(inb.id)}
+                                onChange={() => handleToggleInboundDraft(inb.id)}
                               />
                               <span className="bound-item-name" title={inb.name}>{inb.name}</span>
                             </div>
@@ -860,7 +729,58 @@ export default function UsersView({
               </div>
 
             </div>
-          </div>
+
+            <div className="drawer-foot is-split">
+              <div className="drawer-foot-group">
+                {confirmDelete ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      disabled={busy}
+                      onClick={() => void handleDelete()}
+                    >
+                      {t("common.confirm")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={busy}
+                      onClick={() => setConfirmDelete(false)}
+                    >
+                      {t("common.cancel")}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={busy}
+                    onClick={() => setConfirmDelete(true)}
+                  >
+                    {t("common.delete")}
+                  </button>
+                )}
+              </div>
+              <div className="drawer-foot-group">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={busy}
+                  onClick={() => setManageId(null)}
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={busy || !bindingsLoaded}
+                >
+                  {busy ? t("rules.saving") : t("drawer.saveChanges")}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
 

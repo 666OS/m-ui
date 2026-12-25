@@ -131,7 +131,7 @@ func TestEnforceLimitsReenableGuardAndManualKicks(t *testing.T) {
 	app := NewApp(st, paths, pipeline, ctrl).WithPortChecker(func(string, int, string) error { return nil })
 
 	inb, err := app.CreateInbound(ctx, store.Inbound{
-		Name: "vless-1", Protocol: protocol.TypeVLESS, Port: 443, Enabled: true,
+		Name: "vless-1", Protocol: protocol.TypeVLESS, Port: 443, Enabled: true, ConfigJSON: testVLESSRealityConfigJSON,
 	})
 	if err != nil {
 		t.Fatalf("CreateInbound: %v", err)

@@ -8,6 +8,8 @@ import {
   Outbound,
   ProtocolMeta,
   ProtocolType,
+  RealityTargetResult,
+  RealityTargetScanReport,
 } from "./api";
 import CertificatePicker from "./CertificatePicker";
 import SchemaFields, { schemaFieldLabel } from "./SchemaFields";
@@ -93,8 +95,8 @@ function decodeInboundConfig(proto: ProtocolType, raw?: string): DecodedInbound 
   return {
     securityMode: (sec.mode as "none" | "tls" | "reality") || defaultSec,
     alpn: alpnArr.length > 0 ? alpnArr.map(String) : proto === "hysteria2" || proto === "tuic" ? ["h3"] : [],
-    dest: String(reality.dest ?? "www.microsoft.com:443"),
-    sni: Array.isArray(reality.server_names) ? String(reality.server_names[0] ?? "") : "www.microsoft.com",
+    dest: String(reality.dest ?? ""),
+    sni: Array.isArray(reality.server_names) ? String(reality.server_names[0] ?? "") : "",
     privKey: String(reality.private_key ?? ""),
     pubKey: String(reality.public_key ?? ""),
     shortId: Array.isArray(reality.short_ids) ? String(reality.short_ids[0] ?? "") : "",
@@ -122,6 +124,12 @@ function generateRandomHex(bytes = 16): string {
   const buf = new Uint8Array(bytes);
   crypto.getRandomValues(buf);
   return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function firstValidCertId(certs: Certificate[]): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const valid = certs.find((c) => c.expires_at > nowSec);
+  return valid ? String(valid.id) : "";
 }
 
 export default function InboundDrawer({
@@ -201,13 +209,25 @@ export default function InboundDrawer({
 
   const [dest, setDest] = useState(initial.dest);
   const [sni, setSni] = useState(initial.sni);
+  const [realityChecking, setRealityChecking] = useState(false);
+  const [realityReport, setRealityReport] = useState<RealityTargetScanReport | null>(null);
+  const [realityCandidates, setRealityCandidates] = useState<RealityTargetResult[]>([]);
+  const [realitySelected, setRealitySelected] = useState<RealityTargetResult | null>(null);
+  const [realityError, setRealityError] = useState("");
+  const realityAutoScannedRef = useRef(false);
+  const realityLastAutoSNIRef = useRef("");
+  const realityAbortRef = useRef<AbortController | null>(null);
+  const realitySeqRef = useRef(0);
+  const realitySnapshotRef = useRef({ proto, securityMode, dest, sni });
+  realitySnapshotRef.current = { proto, securityMode, dest, sni };
+
   const [privKey, setPrivKey] = useState(initial.privKey);
   const [pubKey, setPubKey] = useState(initial.pubKey);
   const [showPriv, setShowPriv] = useState(false);
   const [shortId, setShortId] = useState(initial.shortId);
 
   const [certId, setCertId] = useState<string>(
-    inbound?.cert_id ? String(inbound.cert_id) : certs[0] ? String(certs[0].id) : ""
+    inbound?.cert_id ? String(inbound.cert_id) : firstValidCertId(certs)
   );
 
   const vlessFlowField = metaMap.get("vless")?.schema?.find((f) => f.name === "flow");
@@ -263,6 +283,121 @@ export default function InboundDrawer({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  const cancelRealityCheck = () => {
+    realitySeqRef.current += 1;
+    if (realityAbortRef.current) {
+      realityAbortRef.current.abort();
+      realityAbortRef.current = null;
+    }
+    setRealityChecking(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      realitySeqRef.current += 1;
+      realityAbortRef.current?.abort();
+      realityAbortRef.current = null;
+    };
+  }, []);
+
+  const applyRealityCandidate = (cand: RealityTargetResult) => {
+    setDest(cand.dest);
+    setSni(cand.host);
+    realityLastAutoSNIRef.current = cand.host;
+    setRealitySelected(cand);
+    setRealityError("");
+  };
+
+  const runRealityCheck = async (mode: "auto" | "manual", excludeDest?: string) => {
+    cancelRealityCheck();
+    const seq = ++realitySeqRef.current;
+    const ctrl = new AbortController();
+    realityAbortRef.current = ctrl;
+    setRealityChecking(true);
+    setRealityError("");
+    try {
+      const report = await api.checkRealityTargets(ctrl.signal);
+      if (realitySeqRef.current !== seq || ctrl.signal.aborted) return;
+      if (realitySnapshotRef.current.securityMode !== "reality") return;
+
+      setRealityReport(report);
+      const eligible = report.candidates ?? [];
+      setRealityCandidates(eligible);
+
+      let chosen: RealityTargetResult | null = null;
+      if (excludeDest) {
+        const pool = eligible.filter((c) => c.dest !== excludeDest);
+        if (pool.length > 0) {
+          chosen = pool[Math.floor(Math.random() * pool.length)] ?? null;
+        }
+      }
+      if (!chosen) {
+        chosen = report.selected ?? eligible[0] ?? null;
+      }
+
+      if (!chosen) {
+        setRealitySelected(null);
+        setRealityError(t("inbound.realityNoTargets"));
+        return;
+      }
+
+      if (
+        mode === "auto" &&
+        (realitySnapshotRef.current.dest.trim() !== "" || realitySnapshotRef.current.sni.trim() !== "")
+      ) {
+        return;
+      }
+      applyRealityCandidate(chosen);
+    } catch (e) {
+      if (ctrl.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+      if (realitySeqRef.current !== seq) return;
+      if (realitySnapshotRef.current.securityMode !== "reality") return;
+      setRealitySelected(null);
+      if (e instanceof ApiError && e.status === 429) {
+        setRealityError(t("inbound.realityScanBusy"));
+      } else {
+        setRealityError(t("inbound.realityScanFailed"));
+      }
+    } finally {
+      if (realitySeqRef.current === seq) {
+        realityAbortRef.current = null;
+        setRealityChecking(false);
+      }
+    }
+  };
+
+  const handleTryAnotherTarget = () => {
+    const currentDest = dest.trim();
+    const pool = realityCandidates.filter((c) => c.dest !== currentDest);
+    if (pool.length > 0) {
+      const picked = pool[Math.floor(Math.random() * pool.length)];
+      if (picked) {
+        applyRealityCandidate(picked);
+        return;
+      }
+    }
+    void runRealityCheck("manual", currentDest || undefined);
+  };
+
+  const handleDestChange = (nextDest: string) => {
+    cancelRealityCheck();
+    setDest(nextDest);
+    if (realityLastAutoSNIRef.current && sni === realityLastAutoSNIRef.current) {
+      setSni("");
+      realityLastAutoSNIRef.current = "";
+    }
+    if (realitySelected && nextDest.trim() !== realitySelected.dest) {
+      setRealitySelected(null);
+    }
+  };
+
+  const handleSniChange = (nextSni: string) => {
+    setSni(nextSni);
+    if (nextSni !== realityLastAutoSNIRef.current) {
+      realityLastAutoSNIRef.current = "";
+    }
+  };
 
   const showErr = (e: unknown) => {
     if (e instanceof ApiError) {
@@ -344,9 +479,17 @@ export default function InboundDrawer({
 
   useEffect(() => {
     if (isEdit) return;
-    if (securityMode === "reality" && !privKey) {
-      void genReality();
-      void genShortId();
+    if (securityMode === "reality") {
+      if (!privKey) {
+        void genReality();
+        void genShortId();
+      }
+      if (!dest.trim() && !sni.trim() && !realityAutoScannedRef.current) {
+        realityAutoScannedRef.current = true;
+        void runRealityCheck("auto");
+      }
+    } else {
+      cancelRealityCheck();
     }
     if (proto === "shadowsocks") {
       const effectiveCipher = ssCipher || ssDefaultCipher;
@@ -415,13 +558,18 @@ export default function InboundDrawer({
       nextGeneric.psk = generateRandomHex(16);
     }
     setGenericOptions(nextGeneric);
-    if (nextSec === "tls" && !certId && certs[0]) {
-      setCertId(String(certs[0].id));
+    if (nextSec === "tls" && !certId) {
+      const validId = firstValidCertId(certs);
+      if (validId) setCertId(validId);
     }
     if (nextSec === "reality") {
       setPrivKey("");
       setPubKey("");
       setShortId("");
+      realityAutoScannedRef.current = false;
+      setRealityError("");
+    } else {
+      cancelRealityCheck();
     }
     if (next === "shadowsocks") {
       if (!ssCipher && ssDefaultCipher) setSsCipher(ssDefaultCipher);
@@ -1054,9 +1202,15 @@ export default function InboundDrawer({
                         aria-selected={securityMode === m}
                         className={`seg-tab ${securityMode === m ? "is-active" : ""}`}
                         onClick={() => {
+                          if (m !== "reality") {
+                            cancelRealityCheck();
+                          } else if (!isEdit && !dest.trim() && !sni.trim()) {
+                            realityAutoScannedRef.current = false;
+                          }
                           setSecurityMode(m);
-                          if (m === "tls" && !certId && certs[0]) {
-                            setCertId(String(certs[0].id));
+                          if (m === "tls" && !certId) {
+                            const validId = firstValidCertId(certs);
+                            if (validId) setCertId(validId);
                           }
                         }}
                       >
@@ -1069,12 +1223,76 @@ export default function InboundDrawer({
                 {securityMode === "reality" && (
                   <>
                     <div className="field">
-                      <label htmlFor="vless-dest">{t("inbound.dest")}</label>
-                      <input id="vless-dest" type="text" value={dest} onChange={(e) => setDest(e.target.value)} required />
+                      <div className="row-between">
+                        <label htmlFor="vless-dest">{t("inbound.dest")}</label>
+                        <div className="row" style={{ gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            disabled={realityChecking}
+                            onClick={() => void runRealityCheck("manual")}
+                          >
+                            {realityChecking ? t("inbound.realityCheckingTargets") : t("inbound.realityCheckTargets")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            disabled={realityChecking}
+                            onClick={handleTryAnotherTarget}
+                          >
+                            {t("inbound.realityTryAnother")}
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        id="vless-dest"
+                        type="text"
+                        placeholder={t("inbound.destPlaceholder")}
+                        value={dest}
+                        onChange={(e) => handleDestChange(e.target.value)}
+                        required
+                      />
+                      {realityChecking && (
+                        <span className="hint">{t("inbound.realityScanning")}</span>
+                      )}
+                      {!realityChecking && realitySelected && dest.trim() === realitySelected.dest && (() => {
+                        const foundIdx = realityCandidates.findIndex((c) => c.dest === realitySelected.dest);
+                        const index = foundIdx >= 0 ? foundIdx + 1 : 1;
+                        const total = realityCandidates.length > 0 ? realityCandidates.length : 1;
+                        const version = realitySelected.tls_version || "TLSv1.3";
+                        const alpn = realitySelected.alpn || "h2";
+                        const keyShare = realitySelected.key_share || "X25519";
+                        const summary = realityReport
+                          ? ` · ${realityReport.eligible_count}/${realityReport.checked_count}`
+                          : "";
+                        return (
+                          <span
+                            className="hint"
+                            title={`${version} · ${alpn} · ${keyShare}${summary}`}
+                          >
+                            {t("inbound.realityHandshakeOk", {
+                              rtt: realitySelected.tls_rtt_ms ?? 0,
+                              index,
+                              total,
+                            })}
+                          </span>
+                        );
+                      })()}
+                      {!realityChecking && realityError && (
+                        <span className="hint" style={{ color: "var(--danger-text)" }}>{realityError}</span>
+                      )}
+                      <span className="hint">{t("inbound.realityDisclaimer")}</span>
                     </div>
                     <div className="field">
                       <label htmlFor="vless-sni">{t("inbound.sni")}</label>
-                      <input id="vless-sni" type="text" value={sni} onChange={(e) => setSni(e.target.value)} required />
+                      <input
+                        id="vless-sni"
+                        type="text"
+                        placeholder={t("inbound.sniPlaceholder")}
+                        value={sni}
+                        onChange={(e) => handleSniChange(e.target.value)}
+                        required
+                      />
                     </div>
                     <div className="field">
                       <div className="row-between">

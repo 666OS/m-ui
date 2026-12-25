@@ -467,12 +467,8 @@ func EncodeTrustTunnelURI(cp ClientProxyIR) (string, error) {
 		return "", err
 	}
 
-	sni := cp.ServerName
-	if sni == "" && cp.Security.Cert != nil {
-		sni = cp.Security.Cert.CommonName
-	}
-	if shouldEmitSNI(sni, host) {
-		if buf, err = appendTTLVString(buf, ttTagCustomSNI, strings.TrimSpace(sni)); err != nil {
+	if sni := resolveShareSNI(cp); shouldEmitSNI(sni, host) {
+		if buf, err = appendTTLVString(buf, ttTagCustomSNI, sni); err != nil {
 			return "", err
 		}
 	}
@@ -485,7 +481,7 @@ func EncodeTrustTunnelURI(cp ClientProxyIR) (string, error) {
 	}
 
 	skip := byte(0x00)
-	if cp.SkipCertVerify || (cp.Security.Cert != nil && cp.Security.Cert.Source == "self_signed") {
+	if cp.SkipCertVerify || isSelfSignedCert(cp.Security.Cert) {
 		skip = 0x01
 	}
 	if buf, err = appendTTLV(buf, ttTagSkipVerification, []byte{skip}); err != nil {

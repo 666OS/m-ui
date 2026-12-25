@@ -25,6 +25,7 @@ import (
 	"github.com/666OS/m-ui/internal/auth"
 	"github.com/666OS/m-ui/internal/errs"
 	"github.com/666OS/m-ui/internal/protocol"
+	"github.com/666OS/m-ui/internal/realityprobe"
 	"github.com/666OS/m-ui/internal/redact"
 	"github.com/666OS/m-ui/internal/service"
 	"github.com/666OS/m-ui/internal/store"
@@ -311,6 +312,7 @@ type Server struct {
 	bearerFailLimiter  *loginLimiter
 	subRateLimiter     *ipWindowLimiter
 	portSuggestLimiter *slidingWindowLimiter
+	realityScanner     *realityprobe.Scanner
 	logHub             *logHub
 	localAdmin         bool
 	secureCookie       bool
@@ -447,6 +449,7 @@ func NewServer(app *service.App, staticFS fs.FS) *Server {
 		bearerFailLimiter:  newFailureLimiter(bearerFailThreshold, false),
 		subRateLimiter:     newIPWindowLimiter(subRateWindow, subRateMax, subRateMaxEntries),
 		portSuggestLimiter: newSlidingWindowLimiter(suggestPortRateWindow, suggestPortRateMax),
+		realityScanner:     newDefaultRealityScanner(),
 		logHub:             newLogHub(app.StreamLogs),
 	}
 	s.routes()
@@ -461,6 +464,7 @@ func NewLocalServer(app *service.App) *Server {
 		bearerFailLimiter:  newFailureLimiter(bearerFailThreshold, false),
 		subRateLimiter:     newIPWindowLimiter(subRateWindow, subRateMax, subRateMaxEntries),
 		portSuggestLimiter: newSlidingWindowLimiter(suggestPortRateWindow, suggestPortRateMax),
+		realityScanner:     newDefaultRealityScanner(),
 		logHub:             newLogHub(app.StreamLogs),
 		localAdmin:         true,
 	}
@@ -562,6 +566,7 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/inbounds", s.requireAuth(true, s.handleListInbounds))
 	s.mux.HandleFunc("GET /api/inbounds/suggest-port", s.requireAuth(true, s.handleSuggestInboundPort))
+	s.mux.HandleFunc("POST /api/inbounds/reality-targets/check", s.requireAuth(true, s.handleCheckRealityTargets))
 	s.mux.HandleFunc("POST /api/inbounds", s.requireAuth(true, s.handleCreateInbound))
 	s.mux.HandleFunc("GET /api/inbounds/{id}", s.requireAuth(true, s.handleGetInbound))
 	s.mux.HandleFunc("PUT /api/inbounds/{id}", s.requireAuth(true, s.handleUpdateInbound))
@@ -1794,13 +1799,10 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		QuotaBytes json.RawMessage `json:"quota_bytes"`
 		ExpiresAt  json.RawMessage `json:"expires_at"`
 		ResetDay   *int            `json:"reset_day"`
+		InboundIDs json.RawMessage `json:"inbound_ids"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeErr(w, err)
-		return
-	}
-	if body.ResetDay != nil && (*body.ResetDay < 0 || *body.ResetDay > 31) {
-		writeErr(w, errs.New(errs.CodeValidationError, "reset_day must be between 0 and 31", "use 0 to disable monthly reset or 1..31 for day of month (UTC)", nil))
 		return
 	}
 	setQuota, quota, err := parseOptionalInt64(body.QuotaBytes, "quota_bytes")
@@ -1813,17 +1815,33 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	u, err := s.app.UpdateUserWithLimits(r.Context(), id, body.Username, body.Note, body.Enabled, setQuota, quota, setExpires, expires)
+	var (
+		setInbounds bool
+		inboundIDs  []int64
+	)
+	if raw := bytes.TrimSpace(body.InboundIDs); len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &inboundIDs); err != nil {
+			writeErr(w, errs.New(errs.CodeValidationError, "inbound_ids must be an array of integers", "pass an array of inbound IDs or omit inbound_ids", err))
+			return
+		}
+		setInbounds = true
+	}
+	u, err := s.app.UpdateUserAtomic(r.Context(), service.UserUpdateInput{
+		ID:          id,
+		Username:    body.Username,
+		Note:        body.Note,
+		Enabled:     body.Enabled,
+		SetQuota:    setQuota,
+		QuotaBytes:  quota,
+		SetExpires:  setExpires,
+		ExpiresAt:   expires,
+		ResetDay:    body.ResetDay,
+		SetInbounds: setInbounds,
+		InboundIDs:  inboundIDs,
+	})
 	if err != nil {
 		writeErr(w, err)
 		return
-	}
-	if body.ResetDay != nil {
-		u, err = s.app.SetUserResetDay(r.Context(), id, *body.ResetDay)
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
 	}
 	writeOK(w, http.StatusOK, u)
 }

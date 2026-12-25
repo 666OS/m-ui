@@ -34,12 +34,13 @@ export function apiUrl(path: string): string {
   return `${base}${rel}`;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(apiUrl(path), {
     method,
     credentials: "same-origin",
     headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
   });
   const payload = (await res.json().catch(() => ({
     ok: false,
@@ -573,6 +574,31 @@ export interface OverviewSnapshot {
   generated_at: number;
 }
 
+export interface RealityTargetResult {
+  host: string;
+  port: number;
+  dest: string;
+  category: string;
+  status: "ok" | "rejected";
+  reason?: string;
+  tls_rtt_ms?: number;
+  tls_version?: string;
+  alpn?: string;
+  key_share?: string;
+}
+
+export interface RealityTargetScanReport {
+  selected: RealityTargetResult | null;
+  candidates: RealityTargetResult[];
+  results: RealityTargetResult[];
+  checked_count: number;
+  eligible_count: number;
+  catalog_version: number;
+  catalog_reviewed_at: string;
+  scanned_at: string;
+  disclaimer: string;
+}
+
 export const api = {
   getOverview: () => request<OverviewSnapshot>("GET", "/api/overview"),
   login: (password: string) => request<SessionInfo>("POST", "/api/auth/login", { password }),
@@ -642,6 +668,8 @@ export const api = {
     }
     return request<{ port: number }>("GET", `/api/inbounds/suggest-port?${qs.toString()}`);
   },
+  checkRealityTargets: (signal?: AbortSignal) =>
+    request<RealityTargetScanReport>("POST", "/api/inbounds/reality-targets/check", undefined, signal),
   createInbound: (payload: {
     name: string;
     protocol: ProtocolType;
@@ -737,7 +765,8 @@ export const api = {
     username: string,
     note: string,
     enabled: boolean,
-    limits?: { quota_bytes?: number | null; expires_at?: number | null; reset_day?: number }
+    limits?: { quota_bytes?: number | null; expires_at?: number | null; reset_day?: number },
+    inbound_ids?: number[]
   ) =>
     request<User>("PUT", `/api/users/${id}`, {
       username,
@@ -746,6 +775,7 @@ export const api = {
       ...(limits?.quota_bytes !== undefined ? { quota_bytes: limits.quota_bytes } : {}),
       ...(limits?.expires_at !== undefined ? { expires_at: limits.expires_at } : {}),
       ...(limits?.reset_day !== undefined ? { reset_day: limits.reset_day } : {}),
+      ...(inbound_ids !== undefined ? { inbound_ids } : {}),
     }),
   resetUserTraffic: (id: number) =>
     request<User>("POST", `/api/users/${id}/reset-traffic`),

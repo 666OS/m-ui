@@ -18,12 +18,36 @@ func sampleCert() *CertRef {
 	}
 }
 
-func TestAllFourProtocolsPositiveAndShareLinks(t *testing.T) {
+func testVLESSRealityConfig(t *testing.T) string {
+	t.Helper()
 	vp, _ := Get(TypeVLESS)
-	vCfg, err := vp.Defaults()
+	raw, err := vp.Defaults()
 	if err != nil {
 		t.Fatalf("VLESS defaults: %v", err)
 	}
+	var env SemanticConfigV2
+	if err := json.Unmarshal([]byte(raw), &env); err != nil {
+		t.Fatalf("decode VLESS defaults: %v", err)
+	}
+	env.Security.Reality.Dest = "example.com:443"
+	env.Security.Reality.ServerNames = []string{"example.com"}
+	out, err := json.Marshal(env)
+	if err != nil {
+		t.Fatalf("encode VLESS config: %v", err)
+	}
+	return string(out)
+}
+
+func TestAllFourProtocolsPositiveAndShareLinks(t *testing.T) {
+	vp, _ := Get(TypeVLESS)
+	emptyVCfg, err := vp.Defaults()
+	if err != nil {
+		t.Fatalf("VLESS defaults: %v", err)
+	}
+	if err := vp.ValidateNode(Node{Name: "vless-empty", Protocol: TypeVLESS, Listen: "0.0.0.0", Port: 443, Enabled: true, ConfigJSON: emptyVCfg}, nil); err == nil {
+		t.Fatal("expected VLESS Defaults() without dest/server_names to fail validation")
+	}
+	vCfg := testVLESSRealityConfig(t)
 	vKey, vCred, err := vp.GenerateCredential("alice", vCfg)
 	if err != nil || vKey != "alice" {
 		t.Fatalf("VLESS GenerateCredential: key=%q err=%v", vKey, err)
@@ -118,7 +142,7 @@ func TestAllFourProtocolsPositiveAndShareLinks(t *testing.T) {
 
 func TestHardConstraintNegativeCases(t *testing.T) {
 	vp, _ := Get(TypeVLESS)
-	validVCfg, _ := vp.Defaults()
+	validVCfg := testVLESSRealityConfig(t)
 	hp, _ := Get(TypeHysteria2)
 	tp, _ := Get(TypeTUIC)
 	sp, _ := Get(TypeSS2022)
@@ -357,7 +381,7 @@ func TestReviewProtocolFixes(t *testing.T) {
 
 	ipv6 := "2001:db8::1"
 	vp, _ := Get(TypeVLESS)
-	vCfg, _ := vp.Defaults()
+	vCfg := testVLESSRealityConfig(t)
 	vKey, vCred, _ := vp.GenerateCredential("alice", vCfg)
 	vLink, err := vp.ShareLink(Node{Name: "v", Protocol: TypeVLESS, Port: 443, ConfigJSON: vCfg}, UserBinding{Username: "alice", InboundKey: vKey, CredentialJSON: vCred}, ipv6)
 	if err != nil || !strings.Contains(vLink, "@[2001:db8::1]:443") {

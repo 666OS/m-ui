@@ -340,6 +340,10 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func (s *Store) UpdateUser(ctx context.Context, u User) (User, error) {
+	return s.UpdateUserWithBindingsTx(ctx, u, false, nil)
+}
+
+func (s *Store) UpdateUserWithBindingsTx(ctx context.Context, u User, replaceBindings bool, bindings []InboundUserRecord) (User, error) {
 	if err := ValidateUsername(u.Username); err != nil {
 		return User{}, err
 	}
@@ -370,7 +374,21 @@ func (s *Store) UpdateUser(ctx context.Context, u User) (User, error) {
 		_ = tx.Rollback()
 		return User{}, errs.New(errs.CodeConflict, "failed to update user", "ensure username is unique", err)
 	}
-	if prevUsername != u.Username {
+	if replaceBindings {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM inbound_users WHERE user_id = ?`, u.ID); err != nil {
+			_ = tx.Rollback()
+			return User{}, errs.New(errs.CodeStoreError, "failed to clear old user bindings", "check database integrity", err)
+		}
+		for _, b := range bindings {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO inbound_users (inbound_id, user_id, inbound_key, credential_json, created_at)
+				VALUES (?, ?, ?, ?, ?)
+			`, b.InboundID, u.ID, b.InboundKey, b.CredentialJSON, now); err != nil {
+				_ = tx.Rollback()
+				return User{}, errs.New(errs.CodeConflict, "failed to save user binding", "ensure inbound_id and inbound_key are valid and unique", err)
+			}
+		}
+	} else if prevUsername != u.Username {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE inbound_users
 			SET inbound_key = ?

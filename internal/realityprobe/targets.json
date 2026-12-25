@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "reviewed_at": "2026-12-25",
+  "source": "m-ui independent curated directory (standards, Linux, BSD, open-source, documentation)",
+  "targets": [
+    {
+      "host": "www.ietf.org",
+      "port": 443,
+      "category": "standards",
+      "note": "Internet Engineering Task Force",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.rfc-editor.org",
+      "port": 443,
+      "category": "standards",
+      "note": "RFC Editor archive",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.w3.org",
+      "port": 443,
+      "category": "standards",
+      "note": "World Wide Web Consortium",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.debian.org",
+      "port": 443,
+      "category": "linux",
+      "note": "Debian project website",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.archlinux.org",
+      "port": 443,
+      "category": "linux",
+      "note": "Arch Linux homepage",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.gentoo.org",
+      "port": 443,
+      "category": "linux",
+      "note": "Gentoo Linux homepage",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.freebsd.org",
+      "port": 443,
+      "category": "bsd",
+      "note": "FreeBSD project website",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.openbsd.org",
+      "port": 443,
+      "category": "bsd",
+      "note": "OpenBSD project website",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.gnu.org",
+      "port": 443,
+      "category": "opensource",
+      "note": "GNU Operating System",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.apache.org",
+      "port": 443,
+      "category": "opensource",
+      "note": "Apache Software Foundation",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.postgresql.org",
+      "port": 443,
+      "category": "database",
+      "note": "PostgreSQL project website",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.sqlite.org",
+      "port": 443,
+      "category": "database",
+      "note": "SQLite documentation",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.nginx.org",
+      "port": 443,
+      "category": "docs",
+      "note": "nginx documentation site",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.wireshark.org",
+      "port": 443,
+      "category": "docs",
+      "note": "Wireshark project website",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.videolan.org",
+      "port": 443,
+      "category": "opensource",
+      "note": "VideoLAN organization",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    },
+    {
+      "host": "www.python.org",
+      "port": 443,
+      "category": "docs",
+      "note": "Python Software Foundation",
+      "reviewed_at": "2026-12-25",
+      "enabled": true
+    }
+  ]
+}

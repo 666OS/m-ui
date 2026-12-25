@@ -26,8 +26,9 @@ const (
 	SourceSelfSigned = "self_signed"
 	SourceImported   = "imported"
 
-	DefaultValidDays = 3650
-	MaxValidDays     = 3650
+	DefaultValidDays  = 3650
+	MaxValidDays      = 3650
+	DefaultCommonName = "localhost"
 )
 
 func isValidHostname(host string) bool {
@@ -61,6 +62,7 @@ type CertData struct {
 	KeyPEM            string
 	FingerprintSHA256 string
 	CommonName        string
+	SelfSigned        bool
 	ExpiresAt         int64
 }
 
@@ -71,7 +73,7 @@ func GenerateSelfSigned(name, commonName string, validDays int, now time.Time) (
 	}
 	commonName = strings.TrimSpace(commonName)
 	if commonName == "" {
-		return CertData{}, errs.New(errs.CodeValidationError, "common name is required", "enter a hostname (e.g. node.example.com) or IP address", nil)
+		commonName = DefaultCommonName
 	}
 	ip := net.ParseIP(commonName)
 	if ip == nil && !isValidHostname(commonName) {
@@ -134,8 +136,33 @@ func GenerateSelfSigned(name, commonName string, validDays int, now time.Time) (
 		KeyPEM:            string(keyPEM),
 		FingerprintSHA256: FingerprintSHA256(der),
 		CommonName:        commonName,
+		SelfSigned:        true,
 		ExpiresAt:         notAfter.Unix(),
 	}, nil
+}
+
+// IsSelfSignedLeaf reports whether leaf is cryptographically self-signed
+// without requiring KeyUsageCertSign (leaf certs often omit it).
+func IsSelfSignedLeaf(leaf *x509.Certificate) bool {
+	if leaf == nil {
+		return false
+	}
+	if !bytes.Equal(leaf.RawSubject, leaf.RawIssuer) {
+		return false
+	}
+	return leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) == nil
+}
+
+func IsSelfSignedPEM(certPEM string) bool {
+	block, _ := pem.Decode([]byte(certPEM))
+	if block == nil {
+		return false
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false
+	}
+	return IsSelfSignedLeaf(leaf)
 }
 
 func ValidateAndParsePEM(name, certPEM, keyPEM string) (CertData, error) {
@@ -176,6 +203,7 @@ func ValidateAndParsePEM(name, certPEM, keyPEM string) (CertData, error) {
 		KeyPEM:            keyPEM,
 		FingerprintSHA256: FingerprintSHA256(leaf.Raw),
 		CommonName:        cn,
+		SelfSigned:        IsSelfSignedLeaf(leaf),
 		ExpiresAt:         leaf.NotAfter.Unix(),
 	}, nil
 }

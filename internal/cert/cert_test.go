@@ -1,8 +1,13 @@
 package cert
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -102,6 +107,9 @@ func TestGenerateSelfSignedSANValidationAndKeyUsage(t *testing.T) {
 		t.Fatalf("expected KeyUsageKeyEncipherment unset for ECDSA, got %v", domLeaf.KeyUsage)
 	}
 
+	if !domCert.SelfSigned || !IsSelfSignedPEM(domCert.CertPEM) {
+		t.Fatal("expected generated self-signed cert to report SelfSigned=true")
+	}
 	if _, err := GenerateSelfSigned("local", "localhost", 30, now); err != nil {
 		t.Fatalf("expected localhost valid, got %v", err)
 	}
@@ -124,7 +132,18 @@ func TestGenerateSelfSignedSANValidationAndKeyUsage(t *testing.T) {
 		t.Fatalf("unexpected IPv6 SANs: dns=%v ips=%v", v6Leaf.DNSNames, v6Leaf.IPAddresses)
 	}
 
-	for _, badCN := range []string{"", "   ", "bad host", "https://example.com", "example.com/path", "-bad.example.com", "bad-.example.com", "a..b", "bad\nname"} {
+	for _, emptyCN := range []string{"", "   "} {
+		defCert, err := GenerateSelfSigned("empty", emptyCN, 30, now)
+		if err != nil {
+			t.Fatalf("expected empty CN %q to fall back to localhost, got %v", emptyCN, err)
+		}
+		leaf := parseLeaf(t, defCert.CertPEM)
+		if defCert.CommonName != DefaultCommonName || leaf.Subject.CommonName != DefaultCommonName || len(leaf.IPAddresses) != 0 || len(leaf.DNSNames) != 1 || leaf.DNSNames[0] != DefaultCommonName {
+			t.Fatalf("unexpected fallback cert for %q: cn=%q subject=%q dns=%v ips=%v", emptyCN, defCert.CommonName, leaf.Subject.CommonName, leaf.DNSNames, leaf.IPAddresses)
+		}
+	}
+
+	for _, badCN := range []string{"bad host", "bad host!", "https://example.com", "example.com/path", "-bad.example.com", "bad-.example.com", "a..b", "bad\nname"} {
 		if _, err := GenerateSelfSigned("bad", badCN, 30, now); err == nil {
 			t.Fatalf("expected GenerateSelfSigned to reject commonName %q", badCN)
 		}
@@ -132,5 +151,86 @@ func TestGenerateSelfSignedSANValidationAndKeyUsage(t *testing.T) {
 
 	if _, err := GenerateSelfSigned("too-long", "node.example.com", 3651, now); err == nil {
 		t.Fatal("expected GenerateSelfSigned to reject validDays > 3650")
+	}
+}
+
+func TestValidateAndParsePEMSelfSignedDetection(t *testing.T) {
+	now := time.Now().UTC()
+
+	genCert := func(tmpl, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (string, string, *ecdsa.PrivateKey) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		signerKey := key
+		if parentKey != nil {
+			signerKey = parentKey
+		}
+		signerTmpl := tmpl
+		if parent != nil {
+			signerTmpl = parent
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, signerTmpl, &key.PublicKey, signerKey)
+		if err != nil {
+			t.Fatalf("CreateCertificate: %v", err)
+		}
+		keyDER, _ := x509.MarshalECPrivateKey(key)
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+			string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})),
+			key
+	}
+
+	// Self-signed without KeyUsageCertSign (leaf only)
+	selfLeafNoCA, selfKeyNoCA, _ := genCert(&x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "self.example.com"},
+		DNSNames:     []string{"self.example.com"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, nil, nil)
+	parsedSelf, err := ValidateAndParsePEM("self-leaf", selfLeafNoCA, selfKeyNoCA)
+	if err != nil || !parsedSelf.SelfSigned || !IsSelfSignedPEM(selfLeafNoCA) {
+		t.Fatalf("expected self-signed leaf without KeyUsageCertSign to be detected, got self=%v err=%v", parsedSelf.SelfSigned, err)
+	}
+
+	// Self-signed CA with KeyUsageCertSign
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "node.example.com", Organization: []string{"SameOrg"}},
+		DNSNames:              []string{"node.example.com"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caPEM, caKeyPEM, caKey := genCert(caTmpl, nil, nil)
+	parsedCA, err := ValidateAndParsePEM("self-ca", caPEM, caKeyPEM)
+	if err != nil || !parsedCA.SelfSigned {
+		t.Fatalf("expected self-signed CA cert to be detected, got self=%v err=%v", parsedCA.SelfSigned, err)
+	}
+
+	// CA-signed leaf with IDENTICAL Subject CN & Organization (must NOT be flagged self-signed)
+	leafPEM, leafKeyPEM, _ := genCert(&x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject:      pkix.Name{CommonName: "node.example.com", Organization: []string{"SameOrg"}},
+		DNSNames:     []string{"node.example.com"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, caTmpl, caKey)
+	parsedLeaf, err := ValidateAndParsePEM("ca-leaf", leafPEM, leafKeyPEM)
+	if err != nil || parsedLeaf.SelfSigned || IsSelfSignedPEM(leafPEM) {
+		t.Fatalf("CA-signed leaf with same Subject/Org must NOT be self-signed, got self=%v err=%v", parsedLeaf.SelfSigned, err)
+	}
+
+	// Multi-block chain [CA-signed leaf, root CA] -> leaf is NOT self-signed
+	chainPEM := leafPEM + caPEM
+	parsedChain, err := ValidateAndParsePEM("ca-chain", chainPEM, leafKeyPEM)
+	if err != nil || parsedChain.SelfSigned || IsSelfSignedPEM(chainPEM) {
+		t.Fatalf("CA-signed chain must NOT be self-signed, got self=%v err=%v", parsedChain.SelfSigned, err)
 	}
 }

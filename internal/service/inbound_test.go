@@ -47,6 +47,8 @@ func newTestInboundApp(t *testing.T) (*App, config.Paths, *store.Store) {
 	return app, paths, st
 }
 
+const testVLESSRealityConfigJSON = `{"schema_version":2,"security":{"mode":"reality","reality":{"dest":"example.com:443","server_names":["example.com"]}},"transport":{"type":"raw"},"options":{"flow":"xtls-rprx-vision"}}`
+
 func TestInboundServiceRenderAllEnabledAndSkipDisabled(t *testing.T) {
 	ctx := context.Background()
 	app, paths, st := newTestInboundApp(t)
@@ -57,7 +59,7 @@ func TestInboundServiceRenderAllEnabledAndSkipDisabled(t *testing.T) {
 	}
 
 	vlessIn, err := app.CreateInbound(ctx, store.Inbound{
-		Name: "vless-on", Protocol: protocol.TypeVLESS, Port: 443, Enabled: true,
+		Name: "vless-on", Protocol: protocol.TypeVLESS, Port: 443, Enabled: true, ConfigJSON: testVLESSRealityConfigJSON,
 	})
 	if err != nil {
 		t.Fatalf("create vless-on: %v", err)
@@ -138,7 +140,7 @@ func TestInboundServicePortInUseRejected(t *testing.T) {
 	})
 
 	_, err := app.CreateInbound(ctx, store.Inbound{
-		Name: "vless-busy", Protocol: protocol.TypeVLESS, Port: 443, Enabled: true,
+		Name: "vless-busy", Protocol: protocol.TypeVLESS, Port: 443, Enabled: true, ConfigJSON: testVLESSRealityConfigJSON,
 	})
 	if err == nil {
 		t.Fatal("expected port_in_use error")
@@ -173,7 +175,7 @@ func TestAllFourProtocolsWithUsersLiveMihomoTest(t *testing.T) {
 	}
 
 	defs := []store.Inbound{
-		{Name: "vless-live", Protocol: protocol.TypeVLESS, Port: 24443, Enabled: true},
+		{Name: "vless-live", Protocol: protocol.TypeVLESS, Port: 24443, Enabled: true, ConfigJSON: testVLESSRealityConfigJSON},
 		{Name: "hy2-live", Protocol: protocol.TypeHysteria2, Port: 28443, Enabled: true, CertID: &c.ID},
 		{Name: "tuic-live", Protocol: protocol.TypeTUIC, Port: 29443, Enabled: true, CertID: &c.ID},
 		{Name: "ss-live", Protocol: protocol.TypeSS2022, Port: 29001, Enabled: true},
@@ -234,6 +236,9 @@ func TestZeroFrictionCreateAll13ProtocolsAndAutoCert(t *testing.T) {
 			Protocol: p.Name(),
 			Port:     31000 + i,
 			Enabled:  true,
+		}
+		if p.Name() == protocol.TypeVLESS {
+			inDef.ConfigJSON = testVLESSRealityConfigJSON
 		}
 		needsCert := p.Capabilities().RequiresCertForTLS && p.Capabilities().DefaultSecurity == protocol.SecurityTLS
 		if needsCert && autoCertID != nil {

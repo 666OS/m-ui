@@ -3,6 +3,7 @@ import { api, ApiError, Certificate } from "./api";
 import { useI18n } from "./i18n";
 import UsagePopover, { formatUsageCount } from "./UsagePopover";
 import SelfSignedCertFields, {
+  isIPLiteralHost,
   SELF_SIGNED_DEFAULT_DAYS,
   validateSelfSignedInputs,
 } from "./SelfSignedCertFields";
@@ -59,6 +60,16 @@ export default function CertificatesView({
   const rotAlertRef = useRef<HTMLDivElement>(null);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [showBulkRotate, setShowBulkRotate] = useState(false);
+  const [bulkRotateBusy, setBulkRotateBusy] = useState(false);
+  const [bulkRotateErr, setBulkRotateErr] = useState("");
+
+  const ipSelfSignedCerts = certs.filter(
+    (c) => c.source === "self_signed" && isIPLiteralHost(c.common_name)
+  );
+  const bulkAffectedNames = Array.from(
+    new Set(ipSelfSignedCerts.flatMap((c) => (c.used_by ?? []).map((u) => u.name)))
+  );
 
   useEffect(() => {
     if (openCreateSignal > 0) {
@@ -72,7 +83,10 @@ export default function CertificatesView({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (rotating) {
+      if (showBulkRotate && !bulkRotateBusy) {
+        setShowBulkRotate(false);
+        setBulkRotateErr("");
+      } else if (rotating) {
         setRotating(null);
         setRotErr("");
       } else if (showCreate) {
@@ -82,7 +96,7 @@ export default function CertificatesView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rotating, showCreate]);
+  }, [rotating, showCreate, showBulkRotate, bulkRotateBusy]);
 
   const handleCopy = async (text: string) => {
     try {
@@ -172,6 +186,45 @@ export default function CertificatesView({
     }
   };
 
+  const handleBulkRotateToLocalhost = async () => {
+    const targets = [...ipSelfSignedCerts];
+    if (targets.length === 0 || bulkRotateBusy) return;
+    setBulkRotateBusy(true);
+    setBulkRotateErr("");
+    let succeeded = 0;
+    const failures: string[] = [];
+    for (const target of targets) {
+      try {
+        await api.rotateCert(target.id, {
+          mode: "self_signed",
+          common_name: "localhost",
+          valid_days: Number(SELF_SIGNED_DEFAULT_DAYS),
+        });
+        succeeded += 1;
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : t("certs.rotateErr");
+        failures.push(`${target.name}: ${msg}`);
+      }
+    }
+    try {
+      await onRefresh();
+    } finally {
+      setBulkRotateBusy(false);
+    }
+    if (failures.length === 0) {
+      setShowBulkRotate(false);
+      onToast(t("certs.ipCnRotateDone", { count: succeeded }));
+    } else {
+      const summary = t("certs.ipCnRotatePartial", {
+        ok: succeeded,
+        failed: failures.length,
+        details: failures.join("; "),
+      });
+      setBulkRotateErr(summary);
+      onError(summary);
+    }
+  };
+
   const handleDelete = async (id: number) => {
     try {
       await api.deleteCert(id);
@@ -212,7 +265,26 @@ export default function CertificatesView({
           </div>
         </div>
       ) : (
-        <div className="tray">
+        <div className="stack">
+          {ipSelfSignedCerts.length > 0 && (
+            <div className="banner banner-warn" role="status">
+              <span className="banner-text">
+                {t("certs.ipCnBanner", { count: ipSelfSignedCerts.length })}
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                disabled={bulkRotateBusy}
+                onClick={() => {
+                  setBulkRotateErr("");
+                  setShowBulkRotate(true);
+                }}
+              >
+                {t("certs.ipCnRotateBtn")}
+              </button>
+            </div>
+          )}
+          <div className="tray">
           <div className="tray-body">
             <div className="table-wrap inbound-desktop-table">
               <table className="data-table">
@@ -375,6 +447,81 @@ export default function CertificatesView({
                   </div>
                 );
               })}
+            </div>
+          </div>
+        </div>
+        </div>
+      )}
+
+      {showBulkRotate && ipSelfSignedCerts.length > 0 && (
+        <div
+          className="backdrop is-center"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bulk-rotate-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !bulkRotateBusy) {
+              setShowBulkRotate(false);
+              setBulkRotateErr("");
+            }
+          }}
+        >
+          <div className="tray modal-tray" style={{ maxWidth: 460 }} aria-busy={bulkRotateBusy}>
+            <div className="tray-head">
+              <span id="bulk-rotate-title">{t("certs.ipCnRotateTitle")}</span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                disabled={bulkRotateBusy}
+                onClick={() => {
+                  setShowBulkRotate(false);
+                  setBulkRotateErr("");
+                }}
+              >
+                {t("common.close")}
+              </button>
+            </div>
+            <div className="tray-body pad stack">
+              <div className="banner banner-warn" role="alert">
+                <span className="banner-text">
+                  {t("certs.rotateWarn")}
+                  {bulkAffectedNames.length > 0 && t("certs.rotateAffected", { names: bulkAffectedNames.join(", ") })}
+                </span>
+              </div>
+              {bulkRotateErr && (
+                <div className="banner banner-danger" role="alert">
+                  <span className="banner-text">{bulkRotateErr}</span>
+                </div>
+              )}
+              <dl className="kv-list">
+                {ipSelfSignedCerts.map((c) => (
+                  <div className="kv-row" key={c.id}>
+                    <dt>{c.name}</dt>
+                    <dd className="mono text-sm">{c.common_name}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="row" style={{ justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={bulkRotateBusy}
+                  onClick={() => {
+                    setShowBulkRotate(false);
+                    setBulkRotateErr("");
+                  }}
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={bulkRotateBusy}
+                  onClick={() => void handleBulkRotateToLocalhost()}
+                >
+                  {bulkRotateBusy ? t("certs.rotating") : t("certs.ipCnConfirmRotate")}
+                </button>
+              </div>
             </div>
           </div>
         </div>

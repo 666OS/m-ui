@@ -206,7 +206,7 @@ func (a *App) loadStateSnapshot(ctx context.Context) (*stateSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	certMeta, err = a.store.ListCertificateMeta(ctx)
+	certMeta, err = a.store.ListCertificates(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -278,6 +278,7 @@ func (a *App) loadStateSnapshot(ctx context.Context) (*stateSnapshot, error) {
 		certRefByID[c.ID] = &protocol.CertRef{
 			ID:                c.ID,
 			Source:            c.Source,
+			SelfSigned:        c.Source == cert.SourceSelfSigned || cert.IsSelfSignedPEM(c.CertPEM),
 			CertPath:          certPath,
 			KeyPath:           keyPath,
 			FingerprintSHA256: c.FingerprintSHA256,

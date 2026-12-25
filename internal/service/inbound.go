@@ -126,6 +126,7 @@ func (s *InboundService) resolveCertRef(ctx context.Context, certID *int64) (*pr
 	return &protocol.CertRef{
 		ID:                rec.ID,
 		Source:            rec.Source,
+		SelfSigned:        rec.Source == cert.SourceSelfSigned || cert.IsSelfSignedPEM(rec.CertPEM),
 		CertPath:          certPath,
 		KeyPath:           keyPath,
 		FingerprintSHA256: rec.FingerprintSHA256,
@@ -170,6 +171,7 @@ func (s *InboundService) buildConfigSpec(ctx context.Context, logLevel string, i
 				certRefCache[rec.ID] = &protocol.CertRef{
 					ID:                rec.ID,
 					Source:            rec.Source,
+					SelfSigned:        rec.Source == cert.SourceSelfSigned || cert.IsSelfSignedPEM(rec.CertPEM),
 					CertPath:          certPath,
 					KeyPath:           keyPath,
 					FingerprintSHA256: rec.FingerprintSHA256,

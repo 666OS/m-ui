@@ -261,10 +261,10 @@ func ValidateCapabilities(caps Capabilities, ir ResolvedInboundIR) error {
 		dest := strings.TrimSpace(ir.Security.Reality.Dest)
 		host, portStr, err := net.SplitHostPort(dest)
 		if err != nil || strings.TrimSpace(host) == "" {
-			return errs.New(errs.CodeValidationError, "reality dest must be host:port", "set dest e.g. www.microsoft.com:443", err)
+			return errs.New(errs.CodeValidationError, "reality dest must be host:port", "set dest e.g. example.com:443", err)
 		}
 		if _, ok := parseDigitsPort(strings.TrimSpace(portStr)); !ok {
-			return errs.New(errs.CodeValidationError, "reality dest must have a valid port (1..65535)", "set dest e.g. www.microsoft.com:443", nil)
+			return errs.New(errs.CodeValidationError, "reality dest must have a valid port (1..65535)", "set dest e.g. example.com:443", nil)
 		}
 		if len(ir.Security.Reality.ServerNames) == 0 {
 			return errs.New(errs.CodeValidationError, "reality server_names cannot be empty", "specify at least one SNI domain", nil)
@@ -401,12 +401,39 @@ func applyBaseLayers(out map[string]any, listenerType string, ir ResolvedInbound
 	}
 }
 
+func resolveShareSNI(cp ClientProxyIR) string {
+	if s := strings.TrimSpace(cp.ServerName); s != "" {
+		return s
+	}
+	if cp.Security.Cert != nil {
+		return strings.TrimSpace(cp.Security.Cert.CommonName)
+	}
+	return ""
+}
+
+func isSelfSignedCert(ref *CertRef) bool {
+	return ref != nil && (ref.SelfSigned || ref.Source == "self_signed")
+}
+
+func isLocalhostName(host string) bool {
+	norm := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	return norm == "localhost"
+}
+
 func shouldEmitSNI(sni, server string) bool {
 	s := strings.TrimSpace(sni)
 	if s == "" {
 		return false
 	}
-	return !strings.EqualFold(s, strings.TrimSpace(server))
+	// RFC 6066 forbids IP literals in TLS SNI.
+	if _, err := netip.ParseAddr(normalizeShareHost(s)); err == nil {
+		return false
+	}
+	// Suppress fallback CN=localhost on remote endpoints; keep when connecting to localhost itself.
+	if isLocalhostName(s) && !isLocalhostName(server) {
+		return false
+	}
+	return true
 }
 
 func normalizeShareHost(raw string) string {
@@ -455,10 +482,10 @@ func EncodeShareLink(cp ClientProxyIR) (string, error) {
 			}
 		} else if cp.Security.Mode == SecurityTLS {
 			q.Set("security", "tls")
-			if cp.Security.Cert != nil && shouldEmitSNI(cp.Security.Cert.CommonName, cp.Server) {
-				q.Set("sni", cp.Security.Cert.CommonName)
+			if sni := resolveShareSNI(cp); shouldEmitSNI(sni, cp.Server) {
+				q.Set("sni", sni)
 			}
-			if cp.Security.Cert != nil && cp.Security.Cert.Source == "self_signed" {
+			if isSelfSignedCert(cp.Security.Cert) {
 				q.Set("allowInsecure", "1")
 			}
 			if len(cp.Security.ALPN) > 0 {
@@ -534,12 +561,11 @@ func EncodeShareLink(cp ClientProxyIR) (string, error) {
 			}
 		case SecurityTLS:
 			payload["tls"] = "tls"
-			if cp.ServerName != "" {
-				if shouldEmitSNI(cp.ServerName, cp.Server) {
-					payload["sni"] = cp.ServerName
-				}
-			} else if cp.Security.Cert != nil && shouldEmitSNI(cp.Security.Cert.CommonName, cp.Server) {
-				payload["sni"] = cp.Security.Cert.CommonName
+			if sni := resolveShareSNI(cp); shouldEmitSNI(sni, cp.Server) {
+				payload["sni"] = sni
+			}
+			if isSelfSignedCert(cp.Security.Cert) {
+				payload["allowInsecure"] = "1"
 			}
 			if len(cp.Security.ALPN) > 0 {
 				payload["alpn"] = strings.Join(cp.Security.ALPN, ",")
@@ -643,10 +669,10 @@ func EncodeShareLink(cp ClientProxyIR) (string, error) {
 			return "", nil
 		}
 		q := url.Values{}
-		sni := cp.ServerName
+		sni := resolveShareSNI(cp)
 		if sni == "" {
 			if v, ok := cp.Options["sni"].(string); ok {
-				sni = v
+				sni = strings.TrimSpace(v)
 			}
 		}
 		if shouldEmitSNI(sni, cp.Server) {
@@ -671,16 +697,14 @@ func EncodeShareLink(cp ClientProxyIR) (string, error) {
 
 	case TypeHysteria2:
 		q := url.Values{}
-		if cp.Security.Cert != nil {
-			if shouldEmitSNI(cp.Security.Cert.CommonName, cp.Server) {
-				q.Set("sni", cp.Security.Cert.CommonName)
+		if sni := resolveShareSNI(cp); shouldEmitSNI(sni, cp.Server) {
+			q.Set("sni", sni)
+		}
+		if isSelfSignedCert(cp.Security.Cert) {
+			if cp.Security.Cert.FingerprintSHA256 != "" {
+				q.Set("pinSHA256", cp.Security.Cert.FingerprintSHA256)
 			}
-			if cp.Security.Cert.Source == "self_signed" {
-				if cp.Security.Cert.FingerprintSHA256 != "" {
-					q.Set("pinSHA256", cp.Security.Cert.FingerprintSHA256)
-				}
-				q.Set("insecure", "1")
-			}
+			q.Set("insecure", "1")
 		}
 		if cp.Obfs == "salamander" {
 			q.Set("obfs", "salamander")
@@ -712,10 +736,10 @@ func EncodeShareLink(cp ClientProxyIR) (string, error) {
 		q := url.Values{}
 		q.Set("congestion_control", cc)
 		q.Set("alpn", alpn)
-		if cp.Security.Cert != nil && shouldEmitSNI(cp.Security.Cert.CommonName, cp.Server) {
-			q.Set("sni", cp.Security.Cert.CommonName)
+		if sni := resolveShareSNI(cp); shouldEmitSNI(sni, cp.Server) {
+			q.Set("sni", sni)
 		}
-		if cp.Security.Cert != nil && cp.Security.Cert.Source == "self_signed" {
+		if isSelfSignedCert(cp.Security.Cert) {
 			q.Set("allow_insecure", "1")
 		}
 		return fmt.Sprintf("tuic://%s:%s@%s?%s#%s",
@@ -728,10 +752,10 @@ func EncodeShareLink(cp ClientProxyIR) (string, error) {
 
 	case TypeAnyTLS:
 		q := url.Values{}
-		if cp.Security.Cert != nil && shouldEmitSNI(cp.Security.Cert.CommonName, cp.Server) {
-			q.Set("sni", cp.Security.Cert.CommonName)
+		if sni := resolveShareSNI(cp); shouldEmitSNI(sni, cp.Server) {
+			q.Set("sni", sni)
 		}
-		if cp.Security.Cert != nil && cp.Security.Cert.Source == "self_signed" {
+		if isSelfSignedCert(cp.Security.Cert) {
 			q.Set("insecure", "1")
 		}
 		if len(cp.Security.ALPN) > 0 {
@@ -776,10 +800,10 @@ func EncodeShareLink(cp ClientProxyIR) (string, error) {
 			}
 		} else if cp.Security.Mode == SecurityTLS {
 			q.Set("security", "tls")
-			if cp.Security.Cert != nil && shouldEmitSNI(cp.Security.Cert.CommonName, cp.Server) {
-				q.Set("sni", cp.Security.Cert.CommonName)
+			if sni := resolveShareSNI(cp); shouldEmitSNI(sni, cp.Server) {
+				q.Set("sni", sni)
 			}
-			if cp.Security.Cert != nil && cp.Security.Cert.Source == "self_signed" {
+			if isSelfSignedCert(cp.Security.Cert) {
 				q.Set("allowInsecure", "1")
 			}
 			if len(cp.Security.ALPN) > 0 {
@@ -799,8 +823,11 @@ func EncodeShareLink(cp ClientProxyIR) (string, error) {
 		q := url.Values{}
 		if cp.Security.Mode == SecurityTLS {
 			q.Set("tls", "1")
-			if cp.Security.Cert != nil && shouldEmitSNI(cp.Security.Cert.CommonName, cp.Server) {
-				q.Set("sni", cp.Security.Cert.CommonName)
+			if sni := resolveShareSNI(cp); shouldEmitSNI(sni, cp.Server) {
+				q.Set("sni", sni)
+			}
+			if isSelfSignedCert(cp.Security.Cert) {
+				q.Set("allowInsecure", "1")
 			}
 		}
 		if encoded := q.Encode(); encoded != "" {

@@ -66,7 +66,7 @@ func TestLimitsAPIResetTrafficAndSubscriptionUserInfo(t *testing.T) {
 	_, _ = doJSON(t, ts, http.MethodPut, "/api/system/settings", map[string]string{"public_host": "vps.example.com"}, cookie)
 
 	inResp, inOut := doJSON(t, ts, http.MethodPost, "/api/inbounds", map[string]any{
-		"name": "vless-1", "protocol": protocol.TypeVLESS, "port": 443,
+		"name": "vless-1", "protocol": protocol.TypeVLESS, "port": 443, "config_json": testVLESSRealityConfigJSON,
 	}, cookie)
 	if inResp.StatusCode != http.StatusCreated {
 		t.Fatalf("create inbound failed: %+v", inOut)

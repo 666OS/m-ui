@@ -219,11 +219,12 @@ func TestSuggestFreePortBitmaskAndExternalListener(t *testing.T) {
 		return DefaultPortChecker("127.0.0.1", port, proto)
 	})
 	if _, err := app.CreateInbound(ctx, store.Inbound{
-		Name:     "vless-443-internal",
-		Protocol: protocol.TypeVLESS,
-		Listen:   "0.0.0.0",
-		Port:     443,
-		Enabled:  true,
+		Name:       "vless-443-internal",
+		Protocol:   protocol.TypeVLESS,
+		Listen:     "0.0.0.0",
+		Port:       443,
+		Enabled:    true,
+		ConfigJSON: testVLESSRealityConfigJSON,
 	}); err != nil {
 		t.Fatalf("create vless-443-internal: %v", err)
 	}
@@ -330,7 +331,7 @@ func TestDefaultPortCheckerAllowsTCPAndUDPCoexistence(t *testing.T) {
 		t.Fatalf("GenerateSelfSignedCert: %v", err)
 	}
 	if _, err := app.CreateInbound(ctx, store.Inbound{
-		Name: "vless-443", Protocol: protocol.TypeVLESS, Port: 443, Enabled: true,
+		Name: "vless-443", Protocol: protocol.TypeVLESS, Port: 443, Enabled: true, ConfigJSON: testVLESSRealityConfigJSON,
 	}); err != nil {
 		t.Fatalf("create vless-443: %v", err)
 	}
@@ -364,7 +365,7 @@ func TestDefaultListenAddrAndIPv6Fallback(t *testing.T) {
 		t.Fatalf("expected SystemStatus.DefaultListen=::, got %q", stV6.DefaultListen)
 	}
 	createdV6, err := app.CreateInbound(ctx, store.Inbound{
-		Name: "vless-default-v6", Protocol: protocol.TypeVLESS, Port: 24444, Enabled: true,
+		Name: "vless-default-v6", Protocol: protocol.TypeVLESS, Port: 24444, Enabled: true, ConfigJSON: testVLESSRealityConfigJSON,
 	})
 	if err != nil {
 		t.Fatalf("CreateInbound default v6: %v", err)
@@ -382,7 +383,7 @@ func TestDefaultListenAddrAndIPv6Fallback(t *testing.T) {
 		t.Fatalf("expected SystemStatus.DefaultListen=0.0.0.0, got %q", stV4.DefaultListen)
 	}
 	createdV4, err := app.CreateInbound(ctx, store.Inbound{
-		Name: "vless-default-v4", Protocol: protocol.TypeVLESS, Port: 24445, Enabled: true,
+		Name: "vless-default-v4", Protocol: protocol.TypeVLESS, Port: 24445, Enabled: true, ConfigJSON: testVLESSRealityConfigJSON,
 	})
 	if err != nil {
 		t.Fatalf("CreateInbound default v4: %v", err)

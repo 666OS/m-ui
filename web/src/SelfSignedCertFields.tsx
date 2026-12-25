@@ -4,15 +4,27 @@ const SELF_SIGNED_MIN_DAYS = 1;
 const SELF_SIGNED_MAX_DAYS = 3650;
 export const SELF_SIGNED_DEFAULT_DAYS = "3650";
 
+export function isIPLiteralHost(raw: string): boolean {
+  const s = raw.trim().replace(/^\[|\]$/g, "");
+  if (!s) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
+    return s.split(".").every((p) => Number(p) <= 255);
+  }
+  return s.includes(":");
+}
+
+export function defaultSelfSignedCN(publicHost?: string): string {
+  const host = (publicHost ?? "").trim();
+  if (!host || isIPLiteralHost(host)) return "";
+  return host;
+}
+
 export function validateSelfSignedInputs(
   rawCN: string,
   rawDays: string,
   t: (key: I18nKey, vars?: Record<string, string | number>) => string
 ): { cn: string; validDays: number; error?: string } {
   const cn = rawCN.trim();
-  if (!cn) {
-    return { cn: "", validDays: 0, error: t("certs.cnRequiredErr") };
-  }
   const daysStr = rawDays.trim();
   const validDays = daysStr === "" ? SELF_SIGNED_MAX_DAYS : Number(daysStr);
   if (!Number.isInteger(validDays) || validDays < SELF_SIGNED_MIN_DAYS || validDays > SELF_SIGNED_MAX_DAYS) {
@@ -52,7 +64,6 @@ export default function SelfSignedCertFields({
         <input
           id={`${idPrefix}-cn`}
           type="text"
-          required
           autoFocus={autoFocusCN}
           value={cn}
           onChange={(e) => onCNChange(e.target.value)}

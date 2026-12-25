@@ -207,7 +207,7 @@ func TestFullSemanticMatrixLiveMihomoTest(t *testing.T) {
 					protocol.Socks5Config{},
 				),
 			},
-			wantSub: []string{"socks5://alice:", ":29032?sni=example.com&tls=1#socks5-tls"},
+			wantSub: []string{"socks5://alice:", ":29032?allowInsecure=1&sni=example.com&tls=1#socks5-tls"},
 		},
 		{
 			in: store.Inbound{

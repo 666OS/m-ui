@@ -3,6 +3,7 @@ import { api, Certificate } from "./api";
 import { useI18n } from "./i18n";
 import { certExpiryState } from "./CertificatesView";
 import SelfSignedCertFields, {
+  defaultSelfSignedCN,
   SELF_SIGNED_DEFAULT_DAYS,
   validateSelfSignedInputs,
 } from "./SelfSignedCertFields";
@@ -35,20 +36,22 @@ export default function CertificatePicker({
     certs.length > 0 ? "existing" : "self"
   );
   const [certName, setCertName] = useState(() => nextSequentialName("cert", existingCertNames));
-  const [certCN, setCertCN] = useState(() => (publicHost ?? "").trim());
+  const [certCN, setCertCN] = useState(() => defaultSelfSignedCN(publicHost));
   const [certDays, setCertDays] = useState(SELF_SIGNED_DEFAULT_DAYS);
   const [certPEM, setCertPEM] = useState("");
   const [keyPEM, setKeyPEM] = useState("");
   const [certBusy, setCertBusy] = useState(false);
 
   useEffect(() => {
-    const host = (publicHost ?? "").trim();
+    const host = defaultSelfSignedCN(publicHost);
     if (certMode === "self" && host && !certCN.trim()) {
       setCertCN(host);
     }
   }, [certMode, publicHost]);
 
   const selectedCert = certs.find((c) => String(c.id) === selectedCertId);
+  const allCertsExpired =
+    certs.length > 0 && certs.every((c) => certExpiryState(c.expires_at).label === "Expired");
 
   const handleCreateCert = async () => {
     setCertBusy(true);
@@ -128,6 +131,11 @@ export default function CertificatePicker({
               </option>
             ))}
           </select>
+          {!selectedCert && allCertsExpired && (
+            <div className="text-xs" style={{ color: "var(--warn-text)", marginTop: 4 }}>
+              {t("certs.allExpiredHint")}
+            </div>
+          )}
           {selectedCert && (
             <div className="stack-sm" style={{ marginTop: 4 }}>
               <div className="text-xs muted mono" style={{ overflowWrap: "anywhere" }}>

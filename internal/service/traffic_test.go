@@ -373,7 +373,7 @@ func TestRenameUserAndUnbindInboundKicksAndAttribution(t *testing.T) {
 		t.Fatalf("GenerateSelfSignedCert: %v", err)
 	}
 	vlessInb, err := app.CreateInbound(ctx, store.Inbound{
-		Name: "vless-1", Protocol: protocol.TypeVLESS, Port: 443, Enabled: true,
+		Name: "vless-1", Protocol: protocol.TypeVLESS, Port: 443, Enabled: true, ConfigJSON: testVLESSRealityConfigJSON,
 	})
 	if err != nil {
 		t.Fatalf("create vless: %v", err)

@@ -77,7 +77,7 @@ func TestEncodeShareLinkExtendedProtocols(t *testing.T) {
 		}
 	})
 
-	t.Run("shadowquic omits redundant sni", func(t *testing.T) {
+	t.Run("shadowquic emits domain sni even when equal to server", func(t *testing.T) {
 		link, err := EncodeShareLink(ClientProxyIR{
 			Name:       "sq-1",
 			Protocol:   TypeShadowQUIC,
@@ -104,7 +104,7 @@ func TestEncodeShareLinkExtendedProtocols(t *testing.T) {
 			t.Fatalf("unexpected shadowquic userinfo: %q", link)
 		}
 		q := u.Query()
-		if q.Has("sni") || q.Get("alpn") != "h3" || q.Get("zero-rtt") != "1" || q.Get("congestion-controller") != "bbr" {
+		if q.Get("sni") != "EXAMPLE.COM" || q.Get("alpn") != "h3" || q.Get("zero-rtt") != "1" || q.Get("congestion-controller") != "bbr" {
 			t.Fatalf("unexpected shadowquic query: %v", q)
 		}
 	})

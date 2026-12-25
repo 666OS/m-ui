@@ -78,8 +78,8 @@ func TestSocks5ValidationBuildAndShareLink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ShareLink tls: %v", err)
 	}
-	if !strings.Contains(tlsLink, "tls=1") || strings.Contains(tlsLink, "sni=") {
-		t.Fatalf("unexpected tls socks5 share link (expected sni omitted when equal to host): %q", tlsLink)
+	if !strings.Contains(tlsLink, "tls=1") || !strings.Contains(tlsLink, "sni="+certRef.CommonName) {
+		t.Fatalf("unexpected tls socks5 share link (expected sni even when equal to host): %q", tlsLink)
 	}
 	tlsOtherHost, err := p.ShareLink(tlsNode, users[0], "192.0.2.10")
 	if err != nil {

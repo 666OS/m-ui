@@ -50,8 +50,8 @@ func (VLESSReality) Capabilities() Capabilities {
 
 func (VLESSReality) Schema() []FieldSchema {
 	return []FieldSchema{
-		{Name: "dest", Type: "string", Label: "Reality Dest", Required: true, Default: "www.microsoft.com:443", Description: "TLS target host:port"},
-		{Name: "server_names", Type: "string_list", Label: "Server Names (SNI)", Required: true, Default: []string{"www.microsoft.com"}},
+		{Name: "dest", Type: "string", Label: "Reality Dest", Required: true, Placeholder: "example.com:443", Description: "TLS target host:port"},
+		{Name: "server_names", Type: "string_list", Label: "Server Names (SNI)", Required: true, Placeholder: "example.com"},
 		{Name: "private_key", Type: "string", Label: "X25519 Private Key", Required: true},
 		{Name: "public_key", Type: "string", Label: "X25519 Public Key", Required: true},
 		{Name: "short_ids", Type: "string_list", Label: "Short IDs", Required: true},
@@ -82,11 +82,11 @@ func (VLESSReality) Defaults() (string, error) {
 		SecuritySpec{
 			Mode: SecurityReality,
 			Reality: &RealitySpec{
-				Dest:        "www.microsoft.com:443",
+				Dest:        "",
 				PrivateKey:  priv,
 				PublicKey:   pub,
 				ShortIDs:    []string{sid},
-				ServerNames: []string{"www.microsoft.com"},
+				ServerNames: []string{},
 			},
 		},
 		TransportSpec{Type: TransportRaw},

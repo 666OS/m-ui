@@ -26,6 +26,8 @@ type stubValidator struct{}
 
 func (stubValidator) TestConfig(context.Context, string, string, string) error { return nil }
 
+const testVLESSRealityConfigJSON = `{"schema_version":2,"security":{"mode":"reality","reality":{"dest":"example.com:443","server_names":["example.com"]}},"transport":{"type":"raw"},"options":{"flow":"xtls-rprx-vision"}}`
+
 type stubController struct {
 	failNext atomic.Bool
 	reloads  atomic.Int32
@@ -171,7 +173,7 @@ func TestAuthGuardFourProtocolSubscriptionAndToggle(t *testing.T) {
 
 	inIDs := make([]int64, 0, 4)
 	specs := []map[string]any{
-		{"name": "vless-1", "protocol": protocol.TypeVLESS, "port": 443},
+		{"name": "vless-1", "protocol": protocol.TypeVLESS, "port": 443, "config_json": testVLESSRealityConfigJSON},
 		{"name": "hy2-1", "protocol": protocol.TypeHysteria2, "port": 8443, "cert_id": certRec.ID},
 		{"name": "tuic-1", "protocol": protocol.TypeTUIC, "port": 10004, "cert_id": certRec.ID},
 		{"name": "ss-1", "protocol": protocol.TypeSS2022, "port": 10001},
@@ -268,7 +270,7 @@ func TestConcurrentWritesAndReloadRollback(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			r, o := doJSON(t, ts, http.MethodPost, "/api/inbounds", map[string]any{
-				"name": "node-" + itoa(int64(idx)), "protocol": protocol.TypeVLESS, "port": 20000 + idx,
+				"name": "node-" + itoa(int64(idx)), "protocol": protocol.TypeVLESS, "port": 20000 + idx, "config_json": testVLESSRealityConfigJSON,
 			}, cookie)
 			if r.StatusCode != http.StatusCreated {
 				errCh <- errs.New(o.Error, o.Message, o.Hint, nil)
@@ -352,7 +354,7 @@ func TestReviewFixesRestartRollbackSessionsAndSecurity(t *testing.T) {
 	}
 
 	inResp, inOut := doJSON(t, ts, http.MethodPost, "/api/inbounds", map[string]any{
-		"name": "vless-keep", "protocol": protocol.TypeVLESS, "port": 443,
+		"name": "vless-keep", "protocol": protocol.TypeVLESS, "port": 443, "config_json": testVLESSRealityConfigJSON,
 	}, c1)
 	if inResp.StatusCode != http.StatusCreated {
 		t.Fatalf("create inbound failed: %+v", inOut)
@@ -502,7 +504,7 @@ func TestSuggestInboundPortAndSetEnabledConflict(t *testing.T) {
 	}
 
 	c1Resp, c1Out := doJSON(t, ts, http.MethodPost, "/api/inbounds", map[string]any{
-		"name": "p1", "protocol": protocol.TypeVLESS, "listen": "0.0.0.0", "port": 24433, "enabled": false,
+		"name": "p1", "protocol": protocol.TypeVLESS, "listen": "0.0.0.0", "port": 24433, "enabled": false, "config_json": testVLESSRealityConfigJSON,
 	}, cookie)
 	if c1Resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create disabled p1 failed: %d %+v", c1Resp.StatusCode, c1Out)
@@ -511,7 +513,7 @@ func TestSuggestInboundPortAndSetEnabledConflict(t *testing.T) {
 	_ = json.Unmarshal(c1Out.Data, &p1)
 
 	c2Resp, c2Out := doJSON(t, ts, http.MethodPost, "/api/inbounds", map[string]any{
-		"name": "p2", "protocol": protocol.TypeVLESS, "listen": "0.0.0.0", "port": 24433, "enabled": true,
+		"name": "p2", "protocol": protocol.TypeVLESS, "listen": "0.0.0.0", "port": 24433, "enabled": true, "config_json": testVLESSRealityConfigJSON,
 	}, cookie)
 	if c2Resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create enabled p2 failed: %d %+v", c2Resp.StatusCode, c2Out)
