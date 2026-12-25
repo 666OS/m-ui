@@ -6,6 +6,33 @@ All notable changes to `m-ui` are documented in this file.
 
 - Nothing yet.
 
+## v0.1.1 - 2026-12-25
+
+### Added
+- **Reality target check**: Added `Check targets` and `Try another` to the Inbound drawer using an embedded, independently reviewed target list with TLS 1.3/h2 handshake, redirect, and known CDN signal checks, plus latency display, cached candidate rotation (`index/total`), and a compact compatibility disclaimer.
+- **IP self-signed certificate cleanup banner**: Added an opt-in banner on the Certificates page when self-signed certificates use an IP as Common Name, letting operators review affected nodes and explicitly rotate them to `localhost`.
+- **GitHub issue forms**: Added structured bug report and feature request templates that route questions to Discussions and security reports to `SECURITY.md`.
+
+### Changed
+- **No silent Reality default target**: Removed the hardcoded `www.microsoft.com:443` fallback from Reality inbound creation and forms; new Reality inbounds auto-check curated targets or accept manual `host:port` input, and API requests omitting `dest` now return a validation error.
+- **Unified Users Manage drawer**: Combined Note, usage limits, and bound inbounds into one local draft with a standard `Delete | Cancel | Save Changes` footer, saving changes atomically in a single request instead of reloading Mihomo on every inbound toggle.
+
+### Improved
+- **Self-signed certificate defaults**: Allowed leaving Common Name blank (defaults to `localhost`) and stopped auto-prefilling IP-based `public_host` values into new self-signed certificates, avoiding unnecessary origin IP exposure while keeping domain `public_host` prefill intact.
+- **TLS certificate picker**: Skipped expired certificates when preselecting a default certificate for new TLS inbounds and added a notice when all stored certificates have expired.
+
+### Fixed
+- **Explicit domain SNI in share URIs**: Always emit domain-based `sni` (including TrustTunnel custom SNI) even when it matches the server host, unify `ServerName -> CommonName` fallback priority, keep RFC 6066 suppression for IP literals, and suppress `sni=localhost` on remote share links.
+- **Self-signed flags on VMess, SOCKS5, and imported certificates**: Added `allowInsecure=1` for self-signed VMess and SOCKS5 share links and detected imported self-signed X.509 leaf certificates via signature verification (without marking CA-issued certificates insecure).
+
+### Security
+- **SSRF-hardened Reality probe**: Enforced public global-unicast IP validation, literal-IP pinned dialing, disabled proxies and redirects, bounded response sizes and timeouts, a single-flight lock (`429 Retry-After`), and strict rejection of arbitrary custom target inputs.
+
+### Upgrade Notes
+- **No database migration required**: Existing certificates, bindings, and share links remain intact with zero automatic certificate rotation. Newly created self-signed certificates with an IP `public_host` will default to `localhost` instead of writing the IP.
+- **Existing IP self-signed certificates**: If you prefer to clear legacy IP Common Names from old self-signed certificates, use the new opt-in **Rotate to localhost** banner on the Certificates page and re-import updated pinned share links (such as Hysteria2) on clients.
+- **API change for Reality inbound creation**: Automated callers creating Reality inbounds must now supply an explicit `dest` (empty `dest` is rejected instead of falling back to `www.microsoft.com:443`).
+
 ## v0.1.0 - 2026-12-25
 
 ### Added
