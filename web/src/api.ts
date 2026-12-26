@@ -38,6 +38,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   const res = await fetch(apiUrl(path), {
     method,
     credentials: "same-origin",
+    cache: "no-store",
     headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
     signal,
@@ -610,10 +611,10 @@ export const api = {
       new_password,
     }),
 
-  status: () => request<SystemStatus>("GET", "/api/system/status"),
+  status: (signal?: AbortSignal) => request<SystemStatus>("GET", "/api/system/status", undefined, signal),
   apply: () => request<SystemStatus["apply"]>("POST", "/api/system/apply"),
   restart: () => request<SystemStatus>("POST", "/api/system/restart"),
-  getSettings: () => request<SystemSettings>("GET", "/api/system/settings"),
+  getSettings: (signal?: AbortSignal) => request<SystemSettings>("GET", "/api/system/settings", undefined, signal),
   setSettings: (payload: Partial<SystemSettings> | string) =>
     request<SystemSettings>(
       "PUT",
@@ -635,12 +636,12 @@ export const api = {
   snapshotDownloadUrl: (name: string) =>
     apiUrl(`/api/system/backups/${encodeURIComponent(name)}/download`),
 
-  protocolSchemas: () => request<ProtocolMeta[]>("GET", "/api/protocols/schemas"),
-  outboundSchemas: () => request<OutboundSchema>("GET", "/api/outbounds/schemas"),
+  protocolSchemas: (signal?: AbortSignal) => request<ProtocolMeta[]>("GET", "/api/protocols/schemas", undefined, signal),
+  outboundSchemas: (signal?: AbortSignal) => request<OutboundSchema>("GET", "/api/outbounds/schemas", undefined, signal),
   generate: (kind: "reality_keypair" | "short_id" | "uuid" | "ss2022_psk", cipher?: string) =>
     request<Record<string, string>>("POST", "/api/protocols/generate", { kind, cipher }),
 
-  listCerts: () => request<Certificate[]>("GET", "/api/certificates"),
+  listCerts: (signal?: AbortSignal) => request<Certificate[]>("GET", "/api/certificates", undefined, signal),
   createSelfSignedCert: (name: string, common_name: string, valid_days = 3650) =>
     request<Certificate>("POST", "/api/certificates/self-signed", { name, common_name, valid_days }),
   importCert: (name: string, cert_pem: string, key_pem: string) =>
@@ -658,7 +659,7 @@ export const api = {
     ),
   deleteCert: (id: number) => request<{ deleted: number }>("DELETE", `/api/certificates/${id}`),
 
-  listInbounds: () => request<Inbound[]>("GET", "/api/inbounds"),
+  listInbounds: (signal?: AbortSignal) => request<Inbound[]>("GET", "/api/inbounds", undefined, signal),
   suggestInboundPort: (protocol: ProtocolType, listen?: string, excludeId?: number, excludePort?: number) => {
     const qs = new URLSearchParams({ protocol });
     if (listen?.trim()) qs.set("listen", listen.trim());
@@ -697,7 +698,7 @@ export const api = {
     request<Inbound>("PATCH", `/api/inbounds/${id}/enabled`, { enabled }),
   deleteInbound: (id: number) => request<{ deleted: number }>("DELETE", `/api/inbounds/${id}`),
 
-  listOutbounds: () => request<Outbound[]>("GET", "/api/outbounds"),
+  listOutbounds: (signal?: AbortSignal) => request<Outbound[]>("GET", "/api/outbounds", undefined, signal),
   createOutbound: (payload: {
     name: string;
     type: OutboundType;
@@ -723,7 +724,7 @@ export const api = {
     request<Outbound>("PATCH", `/api/outbounds/${id}/enabled`, { enabled }),
   deleteOutbound: (id: number) => request<{ deleted: number }>("DELETE", `/api/outbounds/${id}`),
 
-  listProxyGroups: () => request<ProxyGroup[]>("GET", "/api/proxy-groups"),
+  listProxyGroups: (signal?: AbortSignal) => request<ProxyGroup[]>("GET", "/api/proxy-groups", undefined, signal),
   createProxyGroup: (payload: ProxyGroupPayload) => request<ProxyGroup>("POST", "/api/proxy-groups", payload),
   updateProxyGroup: (id: number, payload: ProxyGroupPayload) =>
     request<ProxyGroup>("PUT", `/api/proxy-groups/${id}`, payload),
@@ -731,7 +732,7 @@ export const api = {
   selectProxyGroup: (id: number, name: string) =>
     request<ProxyGroup>("PUT", `/api/proxy-groups/${id}/select`, { name }),
 
-  getRules: () => request<RuleSet>("GET", "/api/rules"),
+  getRules: (signal?: AbortSignal) => request<RuleSet>("GET", "/api/rules", undefined, signal),
   replaceRules: (payload: RuleSet) => request<RuleSet>("PUT", "/api/rules", payload),
 
   listRuleProviders: () => request<RuleProvider[]>("GET", "/api/rule-providers"),
@@ -744,7 +745,7 @@ export const api = {
   refreshRuleProvider: (id: number) =>
     request<{ refreshed: number }>("POST", `/api/rule-providers/${id}/refresh`),
 
-  listUsers: () => request<User[]>("GET", "/api/users"),
+  listUsers: (signal?: AbortSignal) => request<User[]>("GET", "/api/users", undefined, signal),
   getUser: (id: number) =>
     request<{ user: User; bindings: InboundUserBinding[] }>("GET", `/api/users/${id}`),
   createUser: (

@@ -177,7 +177,7 @@ func (a *App) CreateOutbound(ctx context.Context, ob store.Outbound) (store.Outb
 	if err != nil {
 		return store.Outbound{}, err
 	}
-	if err := a.ensureRouteNameFree(ctx, norm.Name, 0, 0); err != nil {
+	if err := a.ensureOutboundNameNotInGroups(ctx, norm.Name); err != nil {
 		return store.Outbound{}, err
 	}
 	created, err := a.store.CreateOutbound(ctx, norm)
@@ -222,7 +222,7 @@ func (a *App) UpdateOutbound(ctx context.Context, ob store.Outbound) (store.Outb
 	}
 	norm.CreatedAt = prev.CreatedAt
 	if norm.Name != prev.Name {
-		if err := a.ensureRouteNameFree(ctx, norm.Name, ob.ID, 0); err != nil {
+		if err := a.ensureOutboundNameNotInGroups(ctx, norm.Name); err != nil {
 			return store.Outbound{}, err
 		}
 		if err := a.ensureOutboundNotReferenced(ctx, prev.Name, "rename"); err != nil {

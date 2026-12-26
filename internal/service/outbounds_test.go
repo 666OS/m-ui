@@ -389,3 +389,84 @@ func TestDebtFixesPortSpecPreflightAndReenable(t *testing.T) {
 		t.Fatalf("expected CodePortInUse on re-enable with busy port_spec, got %v", err)
 	}
 }
+
+func TestOutboundUnicodeNamesAndDisabledRuleRefProtection(t *testing.T) {
+	ctx := context.Background()
+	app, _, _, _, _ := newTestApp(t)
+
+	for _, name := range []string{"测试出站", "🚀-node", "123", "true"} {
+		if _, err := app.CreateOutbound(ctx, store.Outbound{Name: name, Type: protocol.OutboundDirect, Enabled: true}); err != nil {
+			t.Fatalf("CreateOutbound %q failed: %v", name, err)
+		}
+	}
+
+	// Duplicate case-insensitive name across outbounds and proxy groups stays blocked.
+	if _, err := app.CreateProxyGroup(ctx, protocol.ProxyGroupSpec{
+		Name: "grp-1", Type: protocol.GroupSelect, Proxies: []string{"测试出站"},
+	}); err != nil {
+		t.Fatalf("CreateProxyGroup: %v", err)
+	}
+	_, err := app.CreateOutbound(ctx, store.Outbound{Name: "GRP-1", Type: protocol.OutboundDirect, Enabled: true})
+	var appErr *errs.AppError
+	if !errors.As(err, &appErr) || appErr.Code != errs.CodeConflict {
+		t.Fatalf("expected conflict on outbound vs proxy group CI collision, got %v", err)
+	}
+
+	if _, err := app.ReplaceRules(ctx, RuleSet{
+		Rules: []protocol.RuleSpec{
+			{Enabled: false, Type: protocol.RuleDomainSuffix, Payload: "off.example", Outbound: "123"},
+			{Enabled: true, Type: protocol.RuleDomainSuffix, Payload: "on.example", Outbound: "123"},
+		},
+		MatchOutbound: "true",
+	}); err != nil {
+		t.Fatalf("ReplaceRules: %v", err)
+	}
+
+	spec, err := app.BuildInitialConfigSpec(ctx)
+	if err != nil {
+		t.Fatalf("BuildInitialConfigSpec: %v", err)
+	}
+	data, _, err := mihomo.RenderConfig(spec)
+	if err != nil {
+		t.Fatalf("RenderConfig: %v", err)
+	}
+	var parsed struct {
+		Proxies []map[string]any `yaml:"proxies"`
+		Rules   []string         `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("yaml.Unmarshal rendered config: %v", err)
+	}
+	gotNames := map[string]bool{}
+	for _, p := range parsed.Proxies {
+		s, ok := p["name"].(string)
+		if !ok {
+			t.Fatalf("proxy name must unmarshal as string, got %T (%#v)", p["name"], p["name"])
+		}
+		gotNames[s] = true
+	}
+	for _, want := range []string{"测试出站", "🚀-node", "123", "true"} {
+		if !gotNames[want] {
+			t.Fatalf("rendered proxies missing %q:\n%s", want, data)
+		}
+	}
+
+	// Disabled rule alone still protects outbound from deletion.
+	items, err := app.ListOutbounds(ctx)
+	if err != nil {
+		t.Fatalf("ListOutbounds: %v", err)
+	}
+	var numOb store.Outbound
+	for _, it := range items {
+		if it.Name == "123" {
+			numOb = it
+			break
+		}
+	}
+	if len(numOb.UsedBy) != 2 || numOb.UsedBy[0].Enabled || !numOb.UsedBy[1].Enabled {
+		t.Fatalf("unexpected used_by for outbound 123: %+v", numOb.UsedBy)
+	}
+	if err := app.DeleteOutbound(ctx, numOb.ID); !errors.As(err, &appErr) || appErr.Code != errs.CodeConflict {
+		t.Fatalf("expected conflict deleting outbound referenced by rules, got %v", err)
+	}
+}

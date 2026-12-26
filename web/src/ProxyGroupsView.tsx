@@ -96,6 +96,7 @@ export default function ProxyGroupsView({ groups, onCreate, onEdit, onRefresh, o
       key: `${r.kind}-${r.id}-${r.name}`,
       label: r.name,
       kind: r.kind,
+      enabled: r.enabled,
     }));
     return (
       <UsagePopover

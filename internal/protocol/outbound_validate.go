@@ -191,29 +191,8 @@ func hasControlChar(s string) bool {
 
 func NormalizeAndValidateOutbound(spec OutboundSpec) (OutboundSpec, error) {
 	spec.Name = strings.TrimSpace(spec.Name)
-	if spec.Name == "" {
-		return OutboundSpec{}, errs.New(
-			errs.CodeValidationError,
-			"Outbound name is required.",
-			"Enter a short unique name such as out-1.",
-			nil,
-		)
-	}
-	if hasControlChar(spec.Name) || strings.Contains(spec.Name, ",") {
-		return OutboundSpec{}, errs.New(
-			errs.CodeValidationError,
-			"Outbound name cannot contain commas, control characters, or line breaks.",
-			"Use a single-line name without commas such as out-1.",
-			nil,
-		)
-	}
-	if IsReservedProxyName(spec.Name) {
-		return OutboundSpec{}, errs.New(
-			errs.CodeConflict,
-			fmt.Sprintf("%q is a reserved built-in outbound name.", spec.Name),
-			"Choose a different name; DIRECT, REJECT, REJECT-DROP, COMPATIBLE, PASS, and GLOBAL are reserved.",
-			nil,
-		)
+	if err := ValidateRouteName("Outbound", spec.Name); err != nil {
+		return OutboundSpec{}, err
 	}
 
 	spec.Type = strings.ToLower(strings.TrimSpace(spec.Type))

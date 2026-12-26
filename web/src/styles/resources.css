@@ -243,7 +243,7 @@
   position: fixed;
   z-index: 850;
   min-width: 180px;
-  max-width: 280px;
+  max-width: 320px;
   border: 1px solid var(--border);
   border-radius: var(--radius-inner);
   background: var(--surface);
@@ -278,6 +278,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text);
+}
+.usage-popover-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.usage-popover-disabled {
+  font-size: 10.5px;
+  padding: 0 5px;
 }
 .usage-popover-kind {
   flex-shrink: 0;

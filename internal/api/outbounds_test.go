@@ -111,6 +111,74 @@ func TestOutboundsAPIAndReferenceProtection(t *testing.T) {
 	}
 }
 
+func TestDynamicJSONNoStoreAndInvalidOutboundNameAndDisabledRuleUsage(t *testing.T) {
+	ts, app, _, initPW := newTestServer(t)
+	defer ts.Close()
+
+	// Error response (401) must also disable caching.
+	unauthResp, err := http.Get(ts.URL + "/api/outbounds")
+	if err != nil {
+		t.Fatalf("unauth GET: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if cc := unauthResp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on 401, got %q", cc)
+	}
+
+	cookie := loginAndChangePassword(t, ts, initPW)
+
+	for _, path := range []string{"/api/outbounds", "/api/proxy-groups", "/api/rules", "/api/outbounds/schemas"} {
+		resp, _ := doJSON(t, ts, http.MethodGet, path, nil, cookie)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s failed: %d", path, resp.StatusCode)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("GET %s expected Cache-Control: no-store, got %q", path, cc)
+		}
+	}
+
+	for _, bad := range []string{".", "..", "a/b", `a\b`} {
+		resp, env := doJSON(t, ts, http.MethodPost, "/api/outbounds", map[string]any{
+			"name": bad,
+			"type": "direct",
+		}, cookie)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid name %q, got %d (%+v)", bad, resp.StatusCode, env)
+		}
+	}
+
+	ob, err := app.CreateOutbound(context.Background(), store.Outbound{
+		Name: "out-1", Type: protocol.OutboundDirect, Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateOutbound: %v", err)
+	}
+	if _, err := app.ReplaceRules(context.Background(), service.RuleSet{
+		Rules: []protocol.RuleSpec{
+			{Enabled: false, Type: protocol.RuleDomainSuffix, Payload: "disabled.example", Outbound: ob.Name},
+			{Enabled: true, Type: protocol.RuleDomainSuffix, Payload: "active.example", Outbound: ob.Name},
+		},
+		MatchOutbound: "DIRECT",
+	}); err != nil {
+		t.Fatalf("ReplaceRules: %v", err)
+	}
+
+	resp, listEnv := doJSON(t, ts, http.MethodGet, "/api/outbounds", nil, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/outbounds failed: %d", resp.StatusCode)
+	}
+	var items []store.Outbound
+	if err := json.Unmarshal(listEnv.Data, &items); err != nil {
+		t.Fatalf("unmarshal outbounds: %v", err)
+	}
+	if len(items) != 1 || len(items[0].UsedBy) != 2 {
+		t.Fatalf("expected 1 outbound with 2 rule usages, got %+v", items)
+	}
+	if items[0].UsedBy[0].Enabled || !items[0].UsedBy[1].Enabled {
+		t.Fatalf("expected disabled/enabled flags preserved in used_by, got %+v", items[0].UsedBy)
+	}
+}
+
 func TestOutboundSchemasAPI(t *testing.T) {
 	ts, _, _, initPW := newTestServer(t)
 	defer ts.Close()

@@ -9,7 +9,7 @@ import {
   OutboundType,
   OutboundTypeSchema,
 } from "./api";
-import { nextSequentialName } from "./naming";
+import { nextSequentialName, validateRouteName } from "./naming";
 import { SECURITY_LABELS, TRANSPORT_LABELS } from "./protocols";
 import SchemaFields, { schemaFieldLabel } from "./SchemaFields";
 import ProtocolIcon from "./ProtocolIcon";
@@ -310,6 +310,24 @@ export default function OutboundDrawer({
     }
     setErr("");
     setErrHint("");
+
+    const nameErr = validateRouteName(name);
+    if (nameErr === "required") {
+      showErr(t("group.nameRequired"));
+      return;
+    }
+    if (nameErr === "invalid_path") {
+      showErr(t("routeName.invalidPath"));
+      return;
+    }
+    if (nameErr === "invalid_chars") {
+      showErr(t("routeName.invalidChars"));
+      return;
+    }
+    if (nameErr === "reserved") {
+      showErr(t("routeName.reserved", { name: name.trim() }), t("routeName.reservedHint"));
+      return;
+    }
 
     const markNum = routingMark.trim() === "" ? 0 : Number(routingMark);
     if (!Number.isInteger(markNum) || markNum < 0) {

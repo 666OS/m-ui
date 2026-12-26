@@ -6,6 +6,7 @@ interface UsagePopoverItem {
   key: string;
   label: string;
   kind?: string;
+  enabled?: boolean;
 }
 
 interface UsagePopoverProps {
@@ -141,8 +142,15 @@ export default function UsagePopover({ items, title, countLabel }: UsagePopoverP
             <ul className="usage-popover-list">
               {items.map((item) => (
                 <li key={item.key} className="usage-popover-item">
-                  <span className="usage-popover-name mono">{item.label}</span>
-                  {item.kind && <span className="usage-popover-kind">{translateKind(item.kind, t)}</span>}
+                  <span className="usage-popover-name mono" title={item.label}>
+                    {item.label}
+                  </span>
+                  <span className="usage-popover-meta">
+                    {item.enabled === false && (
+                      <span className="badge usage-popover-disabled">{t("common.disabled")}</span>
+                    )}
+                    {item.kind && <span className="usage-popover-kind">{translateKind(item.kind, t)}</span>}
+                  </span>
                 </li>
               ))}
             </ul>

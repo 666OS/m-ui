@@ -3,6 +3,7 @@ import { api, ApiError, LoadBalanceStrategy, Outbound, ProxyGroup, ProxyGroupPay
 import { GROUP_TYPE_KEYS } from "./ProxyGroupsView";
 import ProtocolIcon from "./ProtocolIcon";
 import { useI18n, type I18nKey } from "./i18n";
+import { validateRouteName } from "./naming";
 
 interface ProxyGroupDrawerProps {
   group: ProxyGroup | null;
@@ -63,11 +64,13 @@ export default function ProxyGroupDrawer({ group, outbounds, groups, onSaved, on
   const [saving, setSaving] = useState(false);
   const alertRef = useRef<HTMLDivElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  const typeRef = useRef<HTMLSelectElement>(null);
   const strategyRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
     const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    nameRef.current?.focus();
+    if (!groupInUse) nameRef.current?.focus();
+    else typeRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
@@ -76,7 +79,7 @@ export default function ProxyGroupDrawer({ group, outbounds, groups, onSaved, on
       window.removeEventListener("keydown", onKey);
       prev?.focus();
     };
-  }, [onClose]);
+  }, [onClose, groupInUse]);
 
   const probing = type !== "select";
   const hashing = type === "load-balance" && strategy !== "round-robin";
@@ -151,7 +154,13 @@ export default function ProxyGroupDrawer({ group, outbounds, groups, onSaved, on
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     clearErr();
-    if (!name.trim()) return showErr(t("group.nameRequired"), "", "name");
+    const nameErr = validateRouteName(name);
+    if (nameErr === "required") return showErr(t("group.nameRequired"), "", "name");
+    if (nameErr === "invalid_path") return showErr(t("routeName.invalidPath"), "", "name");
+    if (nameErr === "invalid_chars") return showErr(t("routeName.invalidChars"), "", "name");
+    if (nameErr === "reserved") {
+      return showErr(t("routeName.reserved", { name: name.trim() }), t("routeName.reservedHint"), "name");
+    }
     if (members.length === 0) return showErr(t("group.membersRequired"), "", "members");
     for (const [labelKey, field, raw] of [
       ["group.toleranceLabel", "tolerance", type === "url-test" ? tolerance : ""],
@@ -236,18 +245,25 @@ export default function ProxyGroupDrawer({ group, outbounds, groups, onSaved, on
                   id="pg-name"
                   type="text"
                   required
+                  disabled={groupInUse}
                   aria-invalid={errField === "name" ? true : undefined}
                   className={errField === "name" ? "has-error" : undefined}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Proxy"
                 />
+                {groupInUse && (
+                  <span className="field-hint">
+                    {t("outbound.renameBlocked", { names: groupRefNames })}
+                  </span>
+                )}
               </div>
               <div className="field">
                 <label htmlFor="pg-type">{t("common.type")}</label>
                 <div className="row-nowrap" style={{ gap: 8 }}>
                   <ProtocolIcon protocol={type} size={15} />
                   <select
+                    ref={typeRef}
                     id="pg-type"
                     style={{ flex: 1, minWidth: 0 }}
                     aria-label={t("group.typeAria")}

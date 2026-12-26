@@ -459,3 +459,37 @@ func TestOutboundNameRejectsComma(t *testing.T) {
 		t.Fatal("expected comma in outbound name to be rejected")
 	}
 }
+
+func TestOutboundNameUsesValidateRouteName(t *testing.T) {
+	for _, bad := range []string{"", ".", "..", "a/b", "/lead", "trail/", `a\b`, `..\etc`, "a,b", "a\nb"} {
+		_, err := NormalizeAndValidateOutbound(OutboundSpec{Name: bad, Type: OutboundDirect})
+		var appErr *errs.AppError
+		if !errors.As(err, &appErr) || appErr.Code != errs.CodeValidationError {
+			t.Fatalf("expected CodeValidationError for %q, got %v", bad, err)
+		}
+	}
+	for _, good := range []string{"测试出站", "🚀-node", "out-1", "123", "true", "node.example", "a b"} {
+		spec, err := NormalizeAndValidateOutbound(OutboundSpec{Name: good, Type: OutboundDirect})
+		if err != nil {
+			t.Fatalf("expected valid outbound name %q, got %v", good, err)
+		}
+		if spec.Name != good {
+			t.Fatalf("got %q want %q", spec.Name, good)
+		}
+		raw, err := CompileOutboundProxy(spec)
+		if err != nil {
+			t.Fatalf("CompileOutboundProxy %q failed: %v", good, err)
+		}
+		b, err := yaml.Marshal(raw)
+		if err != nil {
+			t.Fatalf("yaml.Marshal %q failed: %v", good, err)
+		}
+		var roundTrip map[string]any
+		if err := yaml.Unmarshal(b, &roundTrip); err != nil {
+			t.Fatalf("yaml.Unmarshal %q failed: %v", good, err)
+		}
+		if got, ok := roundTrip["name"].(string); !ok || got != good {
+			t.Fatalf("YAML round-trip altered name %q -> %#v:\n%s", good, roundTrip["name"], b)
+		}
+	}
+}

@@ -92,23 +92,27 @@ func (a *App) groupRefs(ctx context.Context, excludeID int64) (protocol.GroupRef
 	return protocol.GroupRefs{Outbounds: outbounds, Groups: groups}, nil
 }
 
-func (a *App) ensureRouteNameFree(ctx context.Context, name string, exceptOutboundID, exceptGroupID int64) error {
-	obs, err := a.store.ListOutbounds(ctx, false)
-	if err != nil {
-		return err
-	}
-	for _, ob := range obs {
-		if ob.ID != exceptOutboundID && strings.EqualFold(ob.Name, name) {
-			return errs.New(errs.CodeConflict, fmt.Sprintf("The name %q is already used by an outbound.", name), "Choose a name unique across outbounds and proxy groups.", nil)
-		}
-	}
+func (a *App) ensureOutboundNameNotInGroups(ctx context.Context, name string) error {
 	groups, err := a.store.ListProxyGroups(ctx)
 	if err != nil {
 		return err
 	}
 	for _, g := range groups {
-		if g.ID != exceptGroupID && strings.EqualFold(g.Name, name) {
+		if strings.EqualFold(g.Name, name) {
 			return errs.New(errs.CodeConflict, fmt.Sprintf("The name %q is already used by a proxy group.", name), "Choose a name unique across outbounds and proxy groups.", nil)
+		}
+	}
+	return nil
+}
+
+func (a *App) ensureGroupNameNotInOutbounds(ctx context.Context, name string) error {
+	obs, err := a.store.ListOutbounds(ctx, false)
+	if err != nil {
+		return err
+	}
+	for _, ob := range obs {
+		if strings.EqualFold(ob.Name, name) {
+			return errs.New(errs.CodeConflict, fmt.Sprintf("The name %q is already used by an outbound.", name), "Choose a name unique across outbounds and proxy groups.", nil)
 		}
 	}
 	return nil
@@ -191,7 +195,7 @@ func (a *App) CreateProxyGroup(ctx context.Context, in protocol.ProxyGroupSpec) 
 	if err != nil {
 		return ProxyGroupView{}, err
 	}
-	if err := a.ensureRouteNameFree(ctx, norm.Name, 0, 0); err != nil {
+	if err := a.ensureGroupNameNotInOutbounds(ctx, norm.Name); err != nil {
 		return ProxyGroupView{}, err
 	}
 	row, err := groupSpecToRow(norm)
@@ -228,7 +232,7 @@ func (a *App) UpdateProxyGroup(ctx context.Context, in protocol.ProxyGroupSpec) 
 		return ProxyGroupView{}, err
 	}
 	if norm.Name != prev.Name {
-		if err := a.ensureRouteNameFree(ctx, norm.Name, 0, in.ID); err != nil {
+		if err := a.ensureGroupNameNotInOutbounds(ctx, norm.Name); err != nil {
 			return ProxyGroupView{}, err
 		}
 		if err := a.ensureNameNotReferenced(ctx, "proxy group", prev.Name, "rename"); err != nil {

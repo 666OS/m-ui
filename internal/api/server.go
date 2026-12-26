@@ -2351,6 +2351,7 @@ func writeOK(w http.ResponseWriter, status int, data any) {
 	buf.WriteString("}\n")
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 	if buf.Cap() <= 256*1024 {
@@ -2390,6 +2391,7 @@ func writeErr(w http.ResponseWriter, err error) {
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok":      false,

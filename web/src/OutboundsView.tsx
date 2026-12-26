@@ -94,9 +94,11 @@ export default function OutboundsView({
                         <span>{typeLabels.get(ob.type) ?? ob.type}</span>
                       </span>
                     </td>
-                    <td>
-                      <div className="row-nowrap" style={{ gap: 6 }}>
-                        <span className="mono tabular">{target.primary}</span>
+                    <td className="outbound-target-cell">
+                      <div className="outbound-target-wrap">
+                        <span className="mono tabular outbound-target-text" title={target.primary}>
+                          {target.primary}
+                        </span>
                         {target.iface && <span className="badge badge-transport mono">{target.iface}</span>}
                       </div>
                     </td>
@@ -111,13 +113,14 @@ export default function OutboundsView({
                           key: `${r.kind}-${r.id}-${r.name}`,
                           label: r.name,
                           kind: r.kind,
+                          enabled: r.enabled,
                         }))}
                         title={t("usage.usedBy")}
                         countLabel={formatUsageCount(refs, t("usage.refSingular"), t("usage.refPlural"), t)}
                       />
                     </td>
-                    <td style={{ textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
-                      <div className="row" style={{ justifyContent: "flex-end" }}>
+                    <td className="outbound-actions-cell" onClick={(e) => e.stopPropagation()}>
+                      <div className="row-nowrap outbound-actions">
                         <button
                           type="button"
                           className="btn btn-secondary btn-xs"
@@ -201,7 +204,9 @@ export default function OutboundsView({
                     <ProtocolIcon protocol={ob.type} size={14} />
                     <span>{typeLabels.get(ob.type) ?? ob.type}</span>
                   </span>
-                  <span className="mono tabular text-xs muted">{target.primary}</span>
+                  <span className="mono tabular text-xs muted outbound-target-mobile" title={target.primary}>
+                    {target.primary}
+                  </span>
                   {target.iface && <span className="badge badge-transport mono">{target.iface}</span>}
                 </div>
                 {inUse && (
@@ -213,6 +218,7 @@ export default function OutboundsView({
                           key: `${r.kind}-${r.id}-${r.name}`,
                           label: r.name,
                           kind: r.kind,
+                          enabled: r.enabled,
                         }))}
                         title={t("usage.usedBy")}
                         countLabel={formatUsageCount(refs, t("usage.refSingular"), t("usage.refPlural"), t)}

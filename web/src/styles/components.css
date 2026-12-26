@@ -350,7 +350,39 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.outbound-target-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 280px;
+}
+.outbound-target-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.outbound-target-mobile {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.outbound-actions-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+.outbound-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
 .badge-transport {
+  flex-shrink: 0;
   font-family: var(--font-mono);
   font-size: 10.5px;
   padding: 1px 6px;

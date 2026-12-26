@@ -1,5 +1,6 @@
-import { Component, type ErrorInfo, lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
+import { Component, type ErrorInfo, lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, Certificate, Inbound, Outbound, OutboundSchema, ProtocolMeta, ProxyGroup, RuleSet, SystemStatus, User } from "./api";
+import { createLatestGuard } from "./latest";
 import { LangSwitch, useI18n } from "./i18n";
 import { ThemePreference, useTheme } from "./theme";
 import { BrandMark } from "./BrandMark";
@@ -112,6 +113,8 @@ export default function App() {
   const [rulesHeaderNode, setRulesHeaderNode] = useState<HTMLDivElement | null>(null);
   const [logsHeaderNode, setLogsHeaderNode] = useState<HTMLDivElement | null>(null);
   const [muiVersion, setMuiVersion] = useState("");
+  const refreshGuardRef = useRef(createLatestGuard());
+  const tabGuardRef = useRef(createLatestGuard());
 
   const [editingInbound, setEditingInbound] = useState<Inbound | null>(null);
   const [inboundDrawerOpen, setInboundDrawerOpen] = useState(false);
@@ -182,19 +185,22 @@ export default function App() {
   }, []);
 
   const refreshData = useCallback(async () => {
+    tabGuardRef.current.cancel();
+    const { seq, signal } = refreshGuardRef.current.begin();
     try {
       const [st, settings, inbs, obs, pgs, rs, cs, us, schemas, obSchema] = await Promise.all([
-        api.status(),
-        api.getSettings(),
-        api.listInbounds(),
-        api.listOutbounds(),
-        api.listProxyGroups(),
-        api.getRules(),
-        api.listCerts(),
-        api.listUsers(),
-        api.protocolSchemas(),
-        api.outboundSchemas(),
+        api.status(signal),
+        api.getSettings(signal),
+        api.listInbounds(signal),
+        api.listOutbounds(signal),
+        api.listProxyGroups(signal),
+        api.getRules(signal),
+        api.listCerts(signal),
+        api.listUsers(signal),
+        api.protocolSchemas(signal),
+        api.outboundSchemas(signal),
       ]);
+      if (!refreshGuardRef.current.isCurrent(seq, signal)) return;
       setStatus(st);
       setPublicHostInput(settings.public_host ?? st.public_host ?? "");
       setPublicHostIPv6Input(settings.public_host_ipv6 ?? st.public_host_ipv6 ?? "");
@@ -208,6 +214,7 @@ export default function App() {
       setOutboundSchema(obSchema);
       setGlobalErr("");
     } catch (e) {
+      if (!refreshGuardRef.current.isCurrent(seq, signal)) return;
       if (e instanceof ApiError && e.code === "password_change_required") {
         setMustChange(true);
         return;
@@ -241,8 +248,23 @@ export default function App() {
   }, [authenticated, mustChange, refreshData]);
 
   useEffect(() => {
+    return () => {
+      refreshGuardRef.current.cancel();
+      tabGuardRef.current.cancel();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!authenticated || mustChange) return;
-    if (tab !== "inbounds" && tab !== "users") return;
+    if (
+      tab !== "inbounds" &&
+      tab !== "users" &&
+      tab !== "outbounds" &&
+      tab !== "proxy-groups" &&
+      tab !== "rules"
+    ) {
+      return;
+    }
 
     let cancelled = false;
     let inFlight = false;
@@ -251,13 +273,34 @@ export default function App() {
       if (cancelled || inFlight) return;
       if (document.visibilityState !== "visible") return;
       inFlight = true;
+      const { seq, signal } = tabGuardRef.current.begin();
       try {
         if (tab === "inbounds") {
-          const list = await api.listInbounds();
-          if (!cancelled) setInbounds(list);
-        } else {
-          const list = await api.listUsers();
-          if (!cancelled) setUsers(list);
+          const list = await api.listInbounds(signal);
+          if (!cancelled && tabGuardRef.current.isCurrent(seq, signal)) setInbounds(list);
+        } else if (tab === "users") {
+          const list = await api.listUsers(signal);
+          if (!cancelled && tabGuardRef.current.isCurrent(seq, signal)) setUsers(list);
+        } else if (tab === "outbounds") {
+          const list = await api.listOutbounds(signal);
+          if (!cancelled && tabGuardRef.current.isCurrent(seq, signal)) setOutbounds(list);
+        } else if (tab === "proxy-groups") {
+          const [pgs, obs] = await Promise.all([api.listProxyGroups(signal), api.listOutbounds(signal)]);
+          if (!cancelled && tabGuardRef.current.isCurrent(seq, signal)) {
+            setProxyGroups(pgs);
+            setOutbounds(obs);
+          }
+        } else if (tab === "rules") {
+          const [rs, obs, pgs] = await Promise.all([
+            api.getRules(signal),
+            api.listOutbounds(signal),
+            api.listProxyGroups(signal),
+          ]);
+          if (!cancelled && tabGuardRef.current.isCurrent(seq, signal)) {
+            setRuleSet(rs);
+            setOutbounds(obs);
+            setProxyGroups(pgs);
+          }
         }
       } catch {
       } finally {
@@ -266,9 +309,12 @@ export default function App() {
     };
 
     void pull();
-    const timer = window.setInterval(() => {
-      void pull();
-    }, 5000);
+    const shouldPoll = tab === "inbounds" || tab === "users";
+    const timer = shouldPoll
+      ? window.setInterval(() => {
+          void pull();
+        }, 5000)
+      : undefined;
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
         void pull();
@@ -278,7 +324,8 @@ export default function App() {
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      tabGuardRef.current.cancel();
+      if (timer !== undefined) window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [authenticated, mustChange, tab]);
@@ -330,6 +377,8 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    refreshGuardRef.current.cancel();
+    tabGuardRef.current.cancel();
     await api.logout().catch(() => {});
     setAuthenticated(false);
     setMustChange(false);
