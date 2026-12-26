@@ -470,3 +470,40 @@ func TestOutboundUnicodeNamesAndDisabledRuleRefProtection(t *testing.T) {
 		t.Fatalf("expected conflict deleting outbound referenced by rules, got %v", err)
 	}
 }
+
+func TestParseOutboundURI_ConflictAndNoSideEffects(t *testing.T) {
+	ctx := context.Background()
+	app, _, st, _, _ := newTestApp(t)
+
+	if _, err := app.CreateOutbound(ctx, store.Outbound{Name: "out-1", Type: protocol.OutboundDirect, Enabled: true}); err != nil {
+		t.Fatalf("CreateOutbound: %v", err)
+	}
+	if _, err := app.CreateProxyGroup(ctx, protocol.ProxyGroupSpec{
+		Name: "grp-1", Type: protocol.GroupSelect, Proxies: []string{"out-1"},
+	}); err != nil {
+		t.Fatalf("CreateProxyGroup: %v", err)
+	}
+
+	beforeCount, _ := st.CountOutbounds(ctx)
+	uuid, _ := protocol.NewUUID()
+
+	for _, colliding := range []string{"OUT-1", "GRP-1"} {
+		got, err := app.ParseOutboundURI(ctx, "vless://"+uuid+"@example.com:443?security=none#"+colliding)
+		if err != nil {
+			t.Fatalf("collision %q must downgrade instead of failing: %v", colliding, err)
+		}
+		if got.Name != "" || len(got.Warnings) == 0 {
+			t.Fatalf("expected cleared name and conflict warning for %q, got %+v", colliding, got)
+		}
+	}
+
+	fresh, err := app.ParseOutboundURI(ctx, "vless://"+uuid+"@example.com:443?security=none#out-2")
+	if err != nil || fresh.Name != "out-2" {
+		t.Fatalf("expected fresh name out-2, got %+v err=%v", fresh, err)
+	}
+
+	afterCount, _ := st.CountOutbounds(ctx)
+	if afterCount != beforeCount {
+		t.Fatalf("ParseOutboundURI must not mutate DB: before=%d after=%d", beforeCount, afterCount)
+	}
+}

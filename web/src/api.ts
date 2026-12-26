@@ -297,6 +297,15 @@ export interface Outbound {
   used_by: OutboundUsage[];
 }
 
+export interface ParsedOutboundURI {
+  name?: string;
+  type: OutboundType;
+  server: string;
+  port: number;
+  config: OutboundConfig;
+  warnings?: string[];
+}
+
 export type ProxyGroupType = "select" | "url-test" | "fallback" | "load-balance";
 export type LoadBalanceStrategy = "round-robin" | "consistent-hashing" | "sticky-sessions";
 
@@ -699,6 +708,7 @@ export const api = {
   deleteInbound: (id: number) => request<{ deleted: number }>("DELETE", `/api/inbounds/${id}`),
 
   listOutbounds: (signal?: AbortSignal) => request<Outbound[]>("GET", "/api/outbounds", undefined, signal),
+  parseOutboundURI: (uri: string) => request<ParsedOutboundURI>("POST", "/api/outbounds/parse-uri", { uri }),
   createOutbound: (payload: {
     name: string;
     type: OutboundType;

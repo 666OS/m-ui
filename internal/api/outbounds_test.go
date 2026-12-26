@@ -179,6 +179,101 @@ func TestDynamicJSONNoStoreAndInvalidOutboundNameAndDisabledRuleUsage(t *testing
 	}
 }
 
+func TestParseOutboundURIAPI_AuthNoStoreNoAuditNoLeak(t *testing.T) {
+	ts, app, _, initPW := newTestServer(t)
+	defer ts.Close()
+
+	// Unauthenticated request blocked with no-store.
+	resp, _ := doJSON(t, ts, http.MethodPost, "/api/outbounds/parse-uri", map[string]any{"uri": "http://198.51.100.1:8080"}, nil)
+	if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected 401 + no-store for unauth, got %d cc=%q", resp.StatusCode, resp.Header.Get("Cache-Control"))
+	}
+
+	cookie := loginAndChangePassword(t, ts, initPW)
+
+	// Bearer token blocked to avoid silently redacting parsed credentials.
+	_, plainTok, err := app.CreateAPIToken(context.Background(), "tok-parse", service.TokenRoleWrite, nil)
+	if err != nil {
+		t.Fatalf("CreateAPIToken: %v", err)
+	}
+	bearerReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/outbounds/parse-uri", strings.NewReader(`{"uri":"http://alice:pw@198.51.100.1:8080"}`))
+	bearerReq.Header.Set("Content-Type", "application/json")
+	bearerReq.Header.Set("Authorization", "Bearer "+plainTok)
+	bearerResp, err := http.DefaultClient.Do(bearerReq)
+	if err != nil {
+		t.Fatalf("bearer request: %v", err)
+	}
+	_ = bearerResp.Body.Close()
+	if bearerResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for bearer token on parse-uri, got %d", bearerResp.StatusCode)
+	}
+
+	// Happy path via UI session cookie.
+	resp, env := doJSON(t, ts, http.MethodPost, "/api/outbounds/parse-uri", map[string]any{
+		"uri": "trojan://secret-pw@example.com:443?security=tls&sni=edge.example.com&allowInsecure=1#out-1",
+	}, cookie)
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected 200 + no-store, got %d (%+v)", resp.StatusCode, env)
+	}
+	var parsed protocol.ParsedOutboundURI
+	if err := json.Unmarshal(env.Data, &parsed); err != nil {
+		t.Fatalf("unmarshal ParsedOutboundURI: %v", err)
+	}
+	if parsed.Type != protocol.OutboundTrojan || parsed.Name != "out-1" || parsed.Config.Password != "secret-pw" || len(parsed.Warnings) != 1 {
+		t.Fatalf("unexpected parsed result: %+v", parsed)
+	}
+
+	// Subscription URL rejected without echoing secret token.
+	secret := "SUBSECRET_9988"
+	resp, badEnv := doJSON(t, ts, http.MethodPost, "/api/outbounds/parse-uri", map[string]any{
+		"uri": "https://example.com/sub/" + secret,
+	}, cookie)
+	if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected 400 + no-store for sub URL, got %d (%+v)", resp.StatusCode, badEnv)
+	}
+	if strings.Contains(badEnv.Message+badEnv.Hint, secret) {
+		t.Fatalf("error leaked subscription secret: %+v", badEnv)
+	}
+
+	// No DB mutation and no audit log entry for parse-uri.
+	obs, err := app.ListOutbounds(context.Background())
+	if err != nil || len(obs) != 0 {
+		t.Fatalf("parse-uri must not persist outbounds, got %+v err=%v", obs, err)
+	}
+	logs, err := app.ListAuditLogs(context.Background(), 50, "")
+	if err != nil {
+		t.Fatalf("ListAuditLogs: %v", err)
+	}
+	for _, entry := range logs {
+		if strings.Contains(entry.Action, "parse-uri") || strings.Contains(entry.Summary, "secret-pw") || strings.Contains(entry.Summary, secret) {
+			t.Fatalf("parse-uri must skip audit logging: %+v", entry)
+		}
+	}
+
+	// Strict JSON body checks: >64KB, unknown field, and trailing token rejected.
+	bigBody := `{"uri":"` + strings.Repeat("a", 65*1024) + `"}`
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"over-64kb", bigBody},
+		{"unknown-field", `{"uri":"http://198.51.100.1:8080","extra":true}`},
+		{"trailing-token", `{"uri":"http://198.51.100.1:8080"}{}`},
+	} {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/outbounds/parse-uri", strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s request failed: %v", tc.name, err)
+		}
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s expected 400, got %d", tc.name, r.StatusCode)
+		}
+	}
+}
+
 func TestOutboundSchemasAPI(t *testing.T) {
 	ts, _, _, initPW := newTestServer(t)
 	defer ts.Close()

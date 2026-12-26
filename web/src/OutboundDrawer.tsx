@@ -8,6 +8,7 @@ import {
   OutboundSchema,
   OutboundType,
   OutboundTypeSchema,
+  ParsedOutboundURI,
 } from "./api";
 import { nextSequentialName, validateRouteName } from "./naming";
 import { SECURITY_LABELS, TRANSPORT_LABELS } from "./protocols";
@@ -192,15 +193,32 @@ export default function OutboundDrawer({
   const [err, setErr] = useState("");
   const [errHint, setErrHint] = useState("");
   const [saving, setSaving] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importUri, setImportUri] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
+  const [importErr, setImportErr] = useState("");
+  const [importErrHint, setImportErrHint] = useState("");
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
   const alertRef = useRef<HTMLDivElement>(null);
+  const importBtnRef = useRef<HTMLButtonElement>(null);
+
+  const closeImportModal = useCallback(() => {
+    setImportOpen(false);
+    requestAnimationFrame(() => importBtnRef.current?.focus());
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      if (importOpen) {
+        if (!importBusy) closeImportModal();
+        return;
+      }
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, importOpen, importBusy, closeImportModal]);
 
   const showErr = (msg: string, hint = "") => {
     setErr(msg);
@@ -237,6 +255,7 @@ export default function OutboundDrawer({
     setType(nextType);
     setErr("");
     setErrHint("");
+    setImportWarnings([]);
     if (!nextSchema) return;
     if (!isEdit) {
       setPort(formatDefaultPort(nextSchema));
@@ -299,6 +318,69 @@ export default function OutboundDrawer({
       setPassword(res.psk || "");
     } catch (e) {
       showErr(e instanceof ApiError ? e.message : t("outbound.genKeyErr"));
+    }
+  };
+
+  const applyParsedOutbound = (parsed: ParsedOutboundURI) => {
+    const nextSchema = schemaMap.get(parsed.type);
+    const cfg = parsed.config ?? {};
+    if (parsed.name) setName(parsed.name);
+    setType(parsed.type);
+    setServer(parsed.server ?? "");
+    setPort(parsed.port > 0 ? String(parsed.port) : formatDefaultPort(nextSchema));
+    setUsername(cfg.username ?? "");
+    setPassword(cfg.password ?? "");
+    setUuid(cfg.uuid ?? "");
+    setAlterId(String(cfg.alter_id ?? nextSchema?.default_alter_id ?? 0));
+    setFlow(cfg.flow ?? "");
+    setCipher(cfg.cipher ?? nextSchema?.ciphers?.[0] ?? schema?.ss_ciphers[0] ?? "");
+    setTransport(cfg.transport?.type ?? nextSchema?.default_transport ?? "raw");
+    setWsPath(cfg.transport?.ws_path ?? "/");
+    setWsHeaders(Object.entries(cfg.ws_headers ?? {}).map(([key, value]) => ({ key, value })));
+    setGrpcService(cfg.transport?.grpc_service_name ?? "");
+    setSecurity(cfg.security?.mode ?? nextSchema?.default_security ?? "none");
+    setServerName(cfg.tls?.server_name ?? cfg.security?.reality?.server_names?.[0] ?? "");
+    setSkipCertVerify(Boolean(cfg.tls?.skip_cert_verify));
+    setClientFingerprint(cfg.tls?.client_fingerprint ?? "");
+    setAlpnText((cfg.security?.alpn ?? []).join(", "));
+    setRealityPubKey(cfg.security?.reality?.public_key ?? "");
+    setRealityShortId(cfg.security?.reality?.short_ids?.[0] ?? "");
+    setUdp(cfg.udp ?? nextSchema?.default_udp ?? true);
+    setExtraOptions({ ...(cfg.options ?? {}) });
+    setImportWarnings(parsed.warnings ?? []);
+    setErr("");
+    setErrHint("");
+  };
+
+  const handleImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (importBusy) return;
+    setImportErr("");
+    setImportErrHint("");
+    if (/[\u0000-\u001f\u007f]/.test(importUri)) {
+      setImportErr(t("outbound.importUriSingleLine"));
+      return;
+    }
+    const trimmed = importUri.trim();
+    if (!trimmed) {
+      setImportErr(t("outbound.importUriRequired"));
+      return;
+    }
+    setImportBusy(true);
+    try {
+      const parsed = await api.parseOutboundURI(trimmed);
+      applyParsedOutbound(parsed);
+      setImportUri("");
+      closeImportModal();
+    } catch (e2) {
+      if (e2 instanceof ApiError) {
+        setImportErr(e2.message);
+        setImportErrHint(e2.hint);
+      } else {
+        setImportErr(t("outbound.importUriErr"));
+      }
+    } finally {
+      setImportBusy(false);
     }
   };
 
@@ -485,13 +567,14 @@ export default function OutboundDrawer({
   };
 
   return (
+    <>
     <div
       className="backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="outbound-drawer-title"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !importOpen) onClose();
       }}
     >
       <form className="drawer" onSubmit={handleSubmit} aria-busy={saving || schemaLoading}>
@@ -532,8 +615,46 @@ export default function OutboundDrawer({
             </div>
           )}
 
+          {importWarnings.length > 0 && (
+            <div className="banner banner-warn" role="status">
+              <div className="banner-text">
+                <div style={{ fontWeight: 600 }}>{t("outbound.importWarningsTitle")}</div>
+                <ul className="outbound-warnings-list">
+                  {importWarnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          )}
+
           {schema && activeSchema && (
             <>
+              {!isEdit && (
+                <div className="tray">
+                  <div className="tray-body pad row-between outbound-import-row">
+                    <div className="outbound-import-meta">
+                      <div style={{ fontWeight: 550, fontSize: 13 }}>{t("outbound.importUriTitle")}</div>
+                      <div className="text-xs muted outbound-import-desc">{t("outbound.importUriDesc")}</div>
+                    </div>
+                    <button
+                      ref={importBtnRef}
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={saving}
+                      onClick={() => {
+                        setImportUri("");
+                        setImportErr("");
+                        setImportErrHint("");
+                        setImportOpen(true);
+                      }}
+                    >
+                      {t("outbound.importUriBtn")}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="tray">
                 <div className="tray-head">{t("drawer.base")}</div>
                 <div className="tray-body pad stack">
@@ -1103,5 +1224,82 @@ export default function OutboundDrawer({
         </div>
       </form>
     </div>
+
+    {importOpen && (
+      <div
+        className="backdrop is-center"
+        style={{ zIndex: 960 }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="outbound-import-title"
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !importBusy) closeImportModal();
+        }}
+      >
+        <form
+          className="tray modal-tray"
+          style={{ maxWidth: 440 }}
+          onSubmit={handleImportSubmit}
+          aria-busy={importBusy}
+        >
+          <div className="tray-head">
+            <span id="outbound-import-title">{t("outbound.importModalTitle")}</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              disabled={importBusy}
+              onClick={closeImportModal}
+            >
+              {t("common.close")}
+            </button>
+          </div>
+          <div className="tray-body pad stack">
+            {importErr && (
+              <div className="banner banner-danger" role="alert">
+                <div className="banner-text">
+                  <div>{importErr}</div>
+                  {importErrHint && <div className="banner-hint">{importErrHint}</div>}
+                </div>
+              </div>
+            )}
+            <div className="field">
+              <label htmlFor="ob-import-uri">{t("outbound.importUriLabel")}</label>
+              <input
+                id="ob-import-uri"
+                type="text"
+                className="mono"
+                autoFocus
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t("outbound.importUriPlaceholder")}
+                value={importUri}
+                onChange={(e) => {
+                  setImportUri(e.target.value);
+                  if (importErr) {
+                    setImportErr("");
+                    setImportErrHint("");
+                  }
+                }}
+              />
+              <span className="field-hint">{t("outbound.importUriDesc")}</span>
+            </div>
+            <div className="drawer-foot-group" style={{ justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={importBusy}
+                onClick={closeImportModal}
+              >
+                {t("common.cancel")}
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={importBusy}>
+                {importBusy ? t("outbound.importUriParsing") : t("outbound.importUriAction")}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    )}
+    </>
   );
 }

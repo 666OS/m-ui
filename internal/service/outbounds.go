@@ -133,6 +133,46 @@ func (a *App) ensureNameNotReferenced(ctx context.Context, kind, name, action st
 	)
 }
 
+func (a *App) ParseOutboundURI(ctx context.Context, rawURI string) (protocol.ParsedOutboundURI, error) {
+	parsed, err := protocol.ParseOutboundURI(rawURI)
+	if err != nil {
+		return protocol.ParsedOutboundURI{}, err
+	}
+	if parsed.Name != "" {
+		conflict, err := a.routeNameTaken(ctx, parsed.Name)
+		if err != nil {
+			return protocol.ParsedOutboundURI{}, err
+		}
+		if conflict {
+			parsed.Name = ""
+			parsed.Warnings = append(parsed.Warnings, "URI name conflicts with an existing outbound or proxy group; kept the current name.")
+		}
+	}
+	return parsed, nil
+}
+
+func (a *App) routeNameTaken(ctx context.Context, name string) (bool, error) {
+	obs, err := a.store.ListOutbounds(ctx, false)
+	if err != nil {
+		return false, err
+	}
+	for _, ob := range obs {
+		if strings.EqualFold(ob.Name, name) {
+			return true, nil
+		}
+	}
+	groups, err := a.store.ListProxyGroups(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, g := range groups {
+		if strings.EqualFold(g.Name, name) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (a *App) ListOutbounds(ctx context.Context) ([]store.Outbound, error) {
 	items, err := a.store.ListOutbounds(ctx, false)
 	if err != nil {

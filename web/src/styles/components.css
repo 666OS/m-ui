@@ -381,6 +381,25 @@ select {
   gap: 6px;
   flex-wrap: nowrap;
 }
+.outbound-import-row {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.outbound-import-meta {
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.outbound-import-desc {
+  line-height: 1.4;
+}
+.outbound-warnings-list {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .badge-transport {
   flex-shrink: 0;
   font-family: var(--font-mono);

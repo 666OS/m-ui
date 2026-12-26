@@ -574,6 +574,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/inbounds/{id}", s.requireAuth(true, s.handleDeleteInbound))
 
 	s.mux.HandleFunc("GET /api/outbounds/schemas", s.requireAuth(true, s.handleOutboundSchemas))
+	s.mux.HandleFunc("POST /api/outbounds/parse-uri", s.requireAuth(true, s.handleParseOutboundURI))
 	s.mux.HandleFunc("GET /api/outbounds", s.requireAuth(true, s.handleListOutbounds))
 	s.mux.HandleFunc("POST /api/outbounds", s.requireAuth(true, s.handleCreateOutbound))
 	s.mux.HandleFunc("GET /api/outbounds/{id}", s.requireAuth(true, s.handleGetOutbound))
@@ -692,6 +693,7 @@ func isAdminOnlyPath(path string) bool {
 		path == "/api/system/core/update" ||
 		path == "/api/system/logs" ||
 		path == "/api/system/logs/stream" ||
+		path == "/api/outbounds/parse-uri" ||
 		strings.HasPrefix(path, "/api/auth/change-password") {
 		return true
 	}
@@ -716,7 +718,7 @@ func (s *Server) serveWithAudit(w http.ResponseWriter, r *http.Request, p authPr
 	if p.Source == "cli" && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-MUI-Source")), "mcp") {
 		return
 	}
-	if r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/auth/logout" || r.URL.Path == "/api/protocols/generate" || r.URL.Path == "/api/system/config/validate" {
+	if r.URL.Path == "/api/auth/login" || r.URL.Path == "/api/auth/logout" || r.URL.Path == "/api/protocols/generate" || r.URL.Path == "/api/system/config/validate" || r.URL.Path == "/api/outbounds/parse-uri" {
 		return
 	}
 	s.app.RecordAudit(r.Context(), p.Source, p.TokenName, r.Method+" "+r.URL.Path, r.URL.Path, r.Method+" "+r.URL.Path)
@@ -1482,6 +1484,34 @@ func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (s *Server) handleParseOutboundURI(w http.ResponseWriter, r *http.Request) {
+	if err := requireJSONContentType(r); err != nil {
+		writeErr(w, err)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	var body struct {
+		URI string `json:"uri"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeErr(w, errs.New(errs.CodeValidationError, "invalid JSON request body", "send a JSON object with only the uri field (up to 64 KB)", err))
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		writeErr(w, errs.New(errs.CodeValidationError, "invalid JSON request body", "send a single JSON object", nil))
+		return
+	}
+	parsed, err := s.app.ParseOutboundURI(r.Context(), body.URI)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeOK(w, http.StatusOK, parsed)
 }
 
 func (s *Server) handleListOutbounds(w http.ResponseWriter, r *http.Request) {
