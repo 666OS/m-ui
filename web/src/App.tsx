@@ -1016,6 +1016,7 @@ export default function App() {
           {tab === "proxy-groups" && (
             <ProxyGroupsView
               groups={proxyGroups}
+              outbounds={outbounds}
               onCreate={() => {
                 setEditingGroup(null);
                 setGroupDrawerOpen(true);

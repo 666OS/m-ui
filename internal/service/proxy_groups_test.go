@@ -447,3 +447,139 @@ func TestSelectProxyGroupIsRuntimeOnly(t *testing.T) {
 		t.Fatalf("rejected selects must not reach controller: %v", c.picks)
 	}
 }
+
+func TestProxyGroupIncludeAllProxiesEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	app, c := newGroupTestApp(t, true)
+
+	// 1. All 4 group types pass live mihomo -t with 0 enabled outbounds and empty proxies.
+	for _, gt := range protocol.SupportedProxyGroupTypes() {
+		created, err := app.CreateProxyGroup(ctx, protocol.ProxyGroupSpec{
+			Name: "grp-" + gt,
+			Type: gt,
+			ProxyGroupOptions: protocol.ProxyGroupOptions{
+				IncludeAllProxies: true,
+				ExcludeType:       "direct|reject",
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateProxyGroup(%s) with 0 outbounds failed: %v", gt, err)
+		}
+		if len(created.Proxies) != 0 || !created.IncludeAllProxies || created.ExcludeType != "direct|reject" {
+			t.Fatalf("unexpected created group: %+v", created)
+		}
+	}
+
+	// Verify rendered YAML outputs include-all-proxies and exclude-type and omits proxies: inside proxy-groups.
+	spec, err := app.BuildInitialConfigSpec(ctx)
+	if err != nil {
+		t.Fatalf("BuildInitialConfigSpec: %v", err)
+	}
+	rawYAML, _, err := mihomo.RenderConfig(spec)
+	if err != nil {
+		t.Fatalf("RenderConfig: %v", err)
+	}
+	ys := string(rawYAML)
+	if !strings.Contains(ys, "include-all-proxies: true") || !strings.Contains(ys, "exclude-type: direct|reject") {
+		t.Fatalf("expected include-all-proxies and exclude-type in YAML:\n%s", ys)
+	}
+	pgIdx := strings.Index(ys, "\nproxy-groups:\n")
+	if pgIdx < 0 {
+		t.Fatalf("missing proxy-groups section:\n%s", ys)
+	}
+	pgSection := ys[pgIdx+1:]
+	for _, nextKey := range []string{"\ndns:\n", "\nsniffer:\n", "\nrules:\n"} {
+		if end := strings.Index(pgSection, nextKey); end > 0 {
+			pgSection = pgSection[:end]
+			break
+		}
+	}
+	for _, line := range strings.Split(pgSection, "\n") {
+		if strings.TrimSpace(line) == "proxies:" || strings.HasPrefix(strings.TrimSpace(line), "proxies: ") {
+			t.Fatalf("expected proxies key omitted inside empty dynamic proxy-groups:\n%s", pgSection)
+		}
+	}
+
+	// 2. Create enabled outbounds (socks5, direct, disabled http) and verify dynamic group does NOT lock them.
+	out1, err := app.CreateOutbound(ctx, store.Outbound{
+		Name: "out-1", Type: protocol.OutboundSocks5, Server: "198.51.100.1", Port: 1080, Enabled: true, ConfigJSON: `{}`,
+	})
+	if err != nil {
+		t.Fatalf("CreateOutbound out-1: %v", err)
+	}
+	outDirect, err := app.CreateOutbound(ctx, store.Outbound{
+		Name: "out-direct", Type: protocol.OutboundDirect, Enabled: true, ConfigJSON: `{}`,
+	})
+	if err != nil {
+		t.Fatalf("CreateOutbound out-direct: %v", err)
+	}
+	outDisabled, err := app.CreateOutbound(ctx, store.Outbound{
+		Name: "out-off", Type: protocol.OutboundHTTP, Server: "198.51.100.2", Port: 8080, Enabled: false, ConfigJSON: `{}`,
+	})
+	if err != nil {
+		t.Fatalf("CreateOutbound out-off: %v", err)
+	}
+	if len(out1.UsedBy) != 0 || len(outDirect.UsedBy) != 0 {
+		t.Fatalf("dynamic include_all_proxies must not record UsedBy locks: out1=%+v direct=%+v", out1.UsedBy, outDirect.UsedBy)
+	}
+
+	// Look up the select group and test SelectProxyGroup on dynamic vs excluded vs disabled.
+	groups, err := app.ListProxyGroups(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selID int64
+	for _, g := range groups {
+		if g.Name == "grp-select" {
+			selID = g.ID
+			break
+		}
+	}
+	if _, err := app.SelectProxyGroup(ctx, selID, "out-1"); err != nil {
+		t.Fatalf("SelectProxyGroup dynamic out-1 failed: %v", err)
+	}
+	_, err = app.SelectProxyGroup(ctx, selID, outDirect.Name)
+	wantCode(t, "excluded outbound select", err, errs.CodeValidationError)
+	_, err = app.SelectProxyGroup(ctx, selID, outDisabled.Name)
+	wantCode(t, "disabled outbound select", err, errs.CodeValidationError)
+	if len(c.picks) != 1 || c.picks[0] != "grp-select=out-1" {
+		t.Fatalf("unexpected controller picks: %v", c.picks)
+	}
+
+	// 3. Set default_selected to dynamic out-1, then delete out-1 (must NOT 409 and mihomo -t stays green!).
+	if _, err := app.UpdateProxyGroup(ctx, protocol.ProxyGroupSpec{
+		ID: selID, Name: "grp-select", Type: protocol.GroupSelect, Proxies: []string{},
+		ProxyGroupOptions: protocol.ProxyGroupOptions{
+			IncludeAllProxies: true, ExcludeType: "direct|reject", DefaultSelected: "out-1",
+		},
+	}); err != nil {
+		t.Fatalf("UpdateProxyGroup default_selected=out-1 failed: %v", err)
+	}
+	if err := app.DeleteOutbound(ctx, out1.ID); err != nil {
+		t.Fatalf("dynamic group must not block DeleteOutbound with 409: %v", err)
+	}
+
+	// 4. Explicit pinned member still blocks DeleteOutbound with 409; rule referencing group blocks DeleteProxyGroup.
+	pinned, err := app.CreateOutbound(ctx, store.Outbound{
+		Name: "out-pin", Type: protocol.OutboundSocks5, Server: "198.51.100.3", Port: 1080, Enabled: true, ConfigJSON: `{}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinGrp, err := app.CreateProxyGroup(ctx, protocol.ProxyGroupSpec{
+		Name: "grp-pin", Type: protocol.GroupSelect, Proxies: []string{pinned.Name},
+		ProxyGroupOptions: protocol.ProxyGroupOptions{IncludeAllProxies: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, "explicit pinned outbound delete", app.DeleteOutbound(ctx, pinned.ID), errs.CodeConflict)
+
+	if _, err := app.ReplaceRules(ctx, RuleSet{
+		Rules:         []protocol.RuleSpec{{Enabled: true, Type: protocol.RuleDomainSuffix, Payload: "example.com", Outbound: pinGrp.Name}},
+		MatchOutbound: "DIRECT",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, "referenced dynamic group delete", app.DeleteProxyGroup(ctx, pinGrp.ID), errs.CodeConflict)
+}

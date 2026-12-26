@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { api, ApiError, ProxyGroup, ProxyGroupType } from "./api";
+import { api, ApiError, Outbound, ProxyGroup, ProxyGroupType } from "./api";
 import { useI18n, type I18nKey } from "./i18n";
 import ProtocolIcon from "./ProtocolIcon";
+import { matchDynamicOutbounds, mergedGroupMembers } from "./proxyGroups";
 import UsagePopover, { formatUsageCount } from "./UsagePopover";
 
 interface ProxyGroupsViewProps {
   groups: ProxyGroup[];
+  outbounds: Outbound[];
   onCreate: () => void;
   onEdit: (g: ProxyGroup) => void;
   onRefresh: () => Promise<void>;
@@ -20,11 +22,11 @@ export const GROUP_TYPE_KEYS: Record<ProxyGroupType, I18nKey> = {
   "load-balance": "groups.typeLoadBalance",
 };
 
-function currentOf(g: ProxyGroup): string {
-  return g.now || g.default_selected || g.proxies[0] || "";
+function currentOf(g: ProxyGroup, merged: string[]): string {
+  return g.now || g.default_selected || merged[0] || "";
 }
 
-export default function ProxyGroupsView({ groups, onCreate, onEdit, onRefresh, onToast, onError }: ProxyGroupsViewProps) {
+export default function ProxyGroupsView({ groups, outbounds, onCreate, onEdit, onRefresh, onToast, onError }: ProxyGroupsViewProps) {
   const { t } = useI18n();
   const [switchingId, setSwitchingId] = useState<number | null>(null);
 
@@ -61,17 +63,43 @@ export default function ProxyGroupsView({ groups, onCreate, onEdit, onRefresh, o
     );
   }
 
-  const renderCurrent = (g: ProxyGroup) =>
-    g.type === "select" ? (
+  const renderMembers = (g: ProxyGroup) => {
+    if (g.include_all_proxies) {
+      const dyn = matchDynamicOutbounds(outbounds, g.exclude_type);
+      const badgeLabel = t("groups.allOutboundsBadge", { count: dyn.length });
+      const items = [
+        ...g.proxies.map((m) => ({ key: `exp-${m}`, label: m })),
+        ...dyn.filter((m) => !g.proxies.includes(m)).map((m) => ({ key: `dyn-${m}`, label: m })),
+      ];
+      return (
+        <UsagePopover
+          items={items}
+          title={t("common.members")}
+          countLabel={g.proxies.length > 0 ? `${badgeLabel} + ${g.proxies.length}` : badgeLabel}
+        />
+      );
+    }
+    return (
+      <UsagePopover
+        items={g.proxies.map((m) => ({ key: m, label: m }))}
+        title={t("common.members")}
+        countLabel={`${g.proxies.length} ${g.proxies.length === 1 ? t("usage.memberSingular") : t("usage.memberPlural")}`}
+      />
+    );
+  };
+
+  const renderCurrent = (g: ProxyGroup) => {
+    const merged = mergedGroupMembers(g, outbounds);
+    return g.type === "select" ? (
       <div className="row-nowrap" style={{ gap: 6 }} aria-busy={switchingId === g.id}>
         <select
           aria-label={t("groups.currentOutboundAria", { name: g.name })}
           className="rule-cell-control"
-          value={currentOf(g)}
-          disabled={switchingId === g.id}
+          value={currentOf(g, merged)}
+          disabled={switchingId === g.id || merged.length === 0}
           onChange={(e) => handleSelect(g, e.target.value)}
         >
-          {g.proxies.map((m) => (
+          {merged.map((m) => (
             <option key={m} value={m}>
               {m}
             </option>
@@ -84,6 +112,7 @@ export default function ProxyGroupsView({ groups, onCreate, onEdit, onRefresh, o
     ) : (
       <span className="text-xs muted">—</span>
     );
+  };
 
   const renderActions = (g: ProxyGroup, size: "xs" | "sm") => (
     <button type="button" className={`btn btn-secondary btn-${size}`} onClick={() => onEdit(g)}>
@@ -134,13 +163,7 @@ export default function ProxyGroupsView({ groups, onCreate, onEdit, onRefresh, o
                       <span>{GROUP_TYPE_KEYS[g.type] ? t(GROUP_TYPE_KEYS[g.type]) : g.type}</span>
                     </span>
                   </td>
-                  <td>
-                    <UsagePopover
-                      items={g.proxies.map((m) => ({ key: m, label: m }))}
-                      title={t("common.members")}
-                      countLabel={`${g.proxies.length} ${g.proxies.length === 1 ? t("usage.memberSingular") : t("usage.memberPlural")}`}
-                    />
-                  </td>
+                  <td>{renderMembers(g)}</td>
                   <td onClick={(e) => e.stopPropagation()}>{renderCurrent(g)}</td>
                   <td onClick={(e) => e.stopPropagation()}>{renderUsedBy(g)}</td>
                   <td style={{ textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
@@ -165,11 +188,7 @@ export default function ProxyGroupsView({ groups, onCreate, onEdit, onRefresh, o
                 </span>
               </div>
               <div className="inbound-card-row2">
-                <UsagePopover
-                  items={g.proxies.map((m) => ({ key: m, label: m }))}
-                  title={t("common.members")}
-                  countLabel={`${g.proxies.length} ${g.proxies.length === 1 ? t("usage.memberSingular") : t("usage.memberPlural")}`}
-                />
+                {renderMembers(g)}
                 {g.used_by.length > 0 && renderUsedBy(g)}
               </div>
               <div>{renderCurrent(g)}</div>

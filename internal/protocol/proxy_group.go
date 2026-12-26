@@ -41,17 +41,19 @@ func SupportedProxyGroupTypes() []string { return slices.Clone(groupTypes) }
 func SupportedLoadBalanceStrategies() []string { return slices.Clone(groupStrategys) }
 
 type ProxyGroupOptions struct {
-	DisableUDP      bool   `json:"disable_udp,omitempty"`
-	DefaultSelected string `json:"default_selected,omitempty"`
-	Tolerance       *int   `json:"tolerance,omitempty"`
-	Strategy        string `json:"strategy,omitempty"`
-	HashKey         string `json:"hash_key,omitempty"`
-	URL             string `json:"url,omitempty"`
-	Interval        *int   `json:"interval,omitempty"`
-	Lazy            *bool  `json:"lazy,omitempty"`
-	Timeout         *int   `json:"timeout,omitempty"`
-	MaxFailedTimes  *int   `json:"max_failed_times,omitempty"`
-	ExpectedStatus  string `json:"expected_status,omitempty"`
+	DisableUDP        bool   `json:"disable_udp,omitempty"`
+	DefaultSelected   string `json:"default_selected,omitempty"`
+	IncludeAllProxies bool   `json:"include_all_proxies,omitempty"`
+	ExcludeType       string `json:"exclude_type,omitempty"`
+	Tolerance         *int   `json:"tolerance,omitempty"`
+	Strategy          string `json:"strategy,omitempty"`
+	HashKey           string `json:"hash_key,omitempty"`
+	URL               string `json:"url,omitempty"`
+	Interval          *int   `json:"interval,omitempty"`
+	Lazy              *bool  `json:"lazy,omitempty"`
+	Timeout           *int   `json:"timeout,omitempty"`
+	MaxFailedTimes    *int   `json:"max_failed_times,omitempty"`
+	ExpectedStatus    string `json:"expected_status,omitempty"`
 }
 
 type ProxyGroupSpec struct {
@@ -62,9 +64,79 @@ type ProxyGroupSpec struct {
 	ProxyGroupOptions
 }
 
+type DynamicOutbound struct {
+	Name    string
+	Type    string
+	Enabled bool
+}
+
 type GroupRefs struct {
-	Outbounds map[string]struct{}
-	Groups    map[string][]string
+	Outbounds     map[string]struct{}
+	OutboundTypes map[string]string
+	Groups        map[string][]string
+}
+
+func NormalizeExcludeType(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if hasControlChar(trimmed) {
+		return "", groupErr("exclude-type cannot contain control characters or line breaks.", "Select valid outbound types separated by '|'.")
+	}
+	parts := strings.Split(trimmed, "|")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, p := range parts {
+		item := strings.ToLower(strings.TrimSpace(p))
+		if item == "" {
+			return "", groupErr("exclude-type cannot contain empty entries.", "Use valid outbound types separated by '|', e.g. direct|reject.")
+		}
+		if _, ok := outboundSchemaByType[item]; !ok {
+			return "", groupErr(fmt.Sprintf("Unsupported exclude-type %q.", item), "Choose from: "+strings.Join(supportedOutboundTypes, ", ")+".")
+		}
+		if _, dup := seen[item]; dup {
+			continue
+		}
+		seen[item] = struct{}{}
+		out = append(out, item)
+	}
+	return strings.Join(out, "|"), nil
+}
+
+func ExcludeTypeSet(raw string) map[string]struct{} {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	set := map[string]struct{}{}
+	for _, p := range strings.Split(trimmed, "|") {
+		if item := strings.ToLower(strings.TrimSpace(p)); item != "" {
+			set[item] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
+func MatchDynamicGroupOutbounds(outbounds []DynamicOutbound, excludeType string) []string {
+	excluded := ExcludeTypeSet(excludeType)
+	out := make([]string, 0, len(outbounds))
+	for _, ob := range outbounds {
+		if !ob.Enabled {
+			continue
+		}
+		if len(excluded) > 0 {
+			if _, skip := excluded[strings.ToLower(strings.TrimSpace(ob.Type))]; skip {
+				continue
+			}
+		}
+		out = append(out, ob.Name)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func groupErr(msg, hint string) error {
@@ -99,8 +171,18 @@ func NormalizeAndValidateProxyGroup(spec ProxyGroupSpec, refs GroupRefs) (ProxyG
 		return ProxyGroupSpec{}, groupErr(fmt.Sprintf("Unsupported proxy group type %q.", spec.Type), "Choose select, url-test, fallback, or load-balance.")
 	}
 
-	if len(spec.Proxies) == 0 {
-		return ProxyGroupSpec{}, groupErr("A proxy group needs at least one member.", "Add DIRECT, REJECT, an outbound, or another group.")
+	if !spec.IncludeAllProxies {
+		spec.ExcludeType = ""
+	} else {
+		normExclude, err := NormalizeExcludeType(spec.ExcludeType)
+		if err != nil {
+			return ProxyGroupSpec{}, err
+		}
+		spec.ExcludeType = normExclude
+	}
+
+	if len(spec.Proxies) == 0 && !spec.IncludeAllProxies {
+		return ProxyGroupSpec{}, groupErr("A proxy group needs at least one member.", "Add DIRECT, REJECT, an outbound, or another group, or enable include-all-proxies.")
 	}
 	if len(spec.Proxies) > MaxProxyGroupMembers {
 		return ProxyGroupSpec{}, groupErr(fmt.Sprintf("At most %d members are supported.", MaxProxyGroupMembers), "Remove unused members.")
@@ -127,7 +209,7 @@ func NormalizeAndValidateProxyGroup(spec ProxyGroupSpec, refs GroupRefs) (ProxyG
 	}
 	spec.Proxies = members
 
-	if err := normalizeGroupOptions(&spec); err != nil {
+	if err := normalizeGroupOptions(&spec, refs); err != nil {
 		return ProxyGroupSpec{}, err
 	}
 	if cycle := findGroupCycle(spec, refs.Groups); cycle != nil {
@@ -141,7 +223,7 @@ func NormalizeAndValidateProxyGroup(spec ProxyGroupSpec, refs GroupRefs) (ProxyG
 	return spec, nil
 }
 
-func normalizeGroupOptions(spec *ProxyGroupSpec) error {
+func normalizeGroupOptions(spec *ProxyGroupSpec, refs GroupRefs) error {
 	o := &spec.ProxyGroupOptions
 	probing := spec.Type != GroupSelect
 
@@ -150,8 +232,21 @@ func normalizeGroupOptions(spec *ProxyGroupSpec) error {
 		if spec.Type != GroupSelect {
 			return groupErr("default-selected is only valid on select groups.", "Clear the default selection.")
 		}
-		if !slices.Contains(spec.Proxies, o.DefaultSelected) {
-			return groupErr(fmt.Sprintf("Default selection %q is not a member of this group.", o.DefaultSelected), "Pick one of the group members.")
+		inExplicit := slices.Contains(spec.Proxies, o.DefaultSelected)
+		if !inExplicit {
+			if !o.IncludeAllProxies {
+				return groupErr(fmt.Sprintf("Default selection %q is not a member of this group.", o.DefaultSelected), "Pick one of the group members.")
+			}
+			if _, ok := refs.Outbounds[o.DefaultSelected]; !ok {
+				return groupErr(fmt.Sprintf("Default selection %q is not a member of this group.", o.DefaultSelected), "Pick an explicit member or an enabled outbound.")
+			}
+			if excluded := ExcludeTypeSet(o.ExcludeType); len(excluded) > 0 && refs.OutboundTypes != nil {
+				if typ, hasType := refs.OutboundTypes[o.DefaultSelected]; hasType {
+					if _, skip := excluded[strings.ToLower(strings.TrimSpace(typ))]; skip {
+						return groupErr(fmt.Sprintf("Default selection %q is excluded by exclude-type.", o.DefaultSelected), "Pick a non-excluded outbound or remove its type from exclude-type.")
+					}
+				}
+			}
 		}
 	}
 
@@ -287,11 +382,19 @@ func findGroupCycle(spec ProxyGroupSpec, others map[string][]string) []string {
 
 func CompileProxyGroup(spec ProxyGroupSpec) map[string]any {
 	m := map[string]any{
-		"name":    spec.Name,
-		"type":    spec.Type,
-		"proxies": slices.Clone(spec.Proxies),
+		"name": spec.Name,
+		"type": spec.Type,
+	}
+	if len(spec.Proxies) > 0 {
+		m["proxies"] = slices.Clone(spec.Proxies)
 	}
 	o := spec.ProxyGroupOptions
+	if o.IncludeAllProxies {
+		m["include-all-proxies"] = true
+		if o.ExcludeType != "" {
+			m["exclude-type"] = o.ExcludeType
+		}
+	}
 	if o.DisableUDP {
 		m["disable-udp"] = true
 	}

@@ -4,6 +4,14 @@ import { GROUP_TYPE_KEYS } from "./ProxyGroupsView";
 import ProtocolIcon from "./ProtocolIcon";
 import { useI18n, type I18nKey } from "./i18n";
 import { validateRouteName } from "./naming";
+import {
+  formatExcludeType,
+  matchDynamicOutbounds,
+  mergedGroupMembers,
+  OUTBOUND_TYPE_CHOICES,
+  parseExcludeTypes,
+  toggleExcludeType,
+} from "./proxyGroups";
 
 interface ProxyGroupDrawerProps {
   group: ProxyGroup | null;
@@ -42,6 +50,8 @@ export default function ProxyGroupDrawer({ group, outbounds, groups, onSaved, on
   const [name, setName] = useState(group?.name ?? "");
   const [type, setType] = useState<ProxyGroupType>(group?.type ?? "select");
   const [members, setMembers] = useState<string[]>(group?.proxies ?? []);
+  const [includeAllProxies, setIncludeAllProxies] = useState(Boolean(group?.include_all_proxies));
+  const [excludeTypes, setExcludeTypes] = useState<string[]>(() => parseExcludeTypes(group?.exclude_type));
   const [pick, setPick] = useState("");
   const [defaultSelected, setDefaultSelected] = useState(group?.default_selected ?? "");
   const [tolerance, setTolerance] = useState(group?.tolerance !== undefined ? String(group.tolerance) : "");
@@ -83,6 +93,20 @@ export default function ProxyGroupDrawer({ group, outbounds, groups, onSaved, on
 
   const probing = type !== "select";
   const hashing = type === "load-balance" && strategy !== "round-robin";
+
+  const excludeTypeStr = includeAllProxies ? formatExcludeType(excludeTypes) : "";
+  const dynamicMatches = useMemo(
+    () => (includeAllProxies ? matchDynamicOutbounds(outbounds, excludeTypeStr) : []),
+    [includeAllProxies, outbounds, excludeTypeStr]
+  );
+  const selectionMembers = useMemo(
+    () =>
+      mergedGroupMembers(
+        { proxies: members, include_all_proxies: includeAllProxies, exclude_type: excludeTypeStr },
+        outbounds
+      ),
+    [members, includeAllProxies, excludeTypeStr, outbounds]
+  );
 
   const candidates = useMemo(
     () => ({
@@ -143,7 +167,7 @@ export default function ProxyGroupDrawer({ group, outbounds, groups, onSaved, on
 
   const removeMember = (m: string) => {
     setMembers((cur) => cur.filter((x) => x !== m));
-    if (defaultSelected === m) setDefaultSelected("");
+    if (defaultSelected === m && !dynamicMatches.includes(m)) setDefaultSelected("");
   };
 
   const handleStrategyChange = (next: LoadBalanceStrategy) => {
@@ -161,7 +185,7 @@ export default function ProxyGroupDrawer({ group, outbounds, groups, onSaved, on
     if (nameErr === "reserved") {
       return showErr(t("routeName.reserved", { name: name.trim() }), t("routeName.reservedHint"), "name");
     }
-    if (members.length === 0) return showErr(t("group.membersRequired"), "", "members");
+    if (members.length === 0 && !includeAllProxies) return showErr(t("group.membersRequired"), "", "members");
     for (const [labelKey, field, raw] of [
       ["group.toleranceLabel", "tolerance", type === "url-test" ? tolerance : ""],
       ["group.intervalLabel", "interval", probing ? interval : ""],
@@ -172,6 +196,10 @@ export default function ProxyGroupDrawer({ group, outbounds, groups, onSaved, on
     }
 
     const payload: ProxyGroupPayload = { name: name.trim(), type, proxies: members };
+    if (includeAllProxies) {
+      payload.include_all_proxies = true;
+      if (excludeTypeStr) payload.exclude_type = excludeTypeStr;
+    }
     if (disableUdp) payload.disable_udp = true;
     if (type === "select" && defaultSelected) payload.default_selected = defaultSelected;
     if (type === "url-test") payload.tolerance = numOrUndef(tolerance);
@@ -286,12 +314,61 @@ export default function ProxyGroupDrawer({ group, outbounds, groups, onSaved, on
 
           <div className="tray">
             <div className="tray-head">
-              <span>{t("common.members")}</span>
-              <span className="badge">{members.length}</span>
+              <span>{includeAllProxies ? t("group.extraMembers") : t("common.members")}</span>
+              <span className="badge">
+                {includeAllProxies
+                  ? t("groups.allOutboundsBadge", { count: dynamicMatches.length }) +
+                    (members.length > 0 ? ` + ${members.length}` : "")
+                  : members.length}
+              </span>
             </div>
             <div className="tray-body pad stack">
+              <label className="check">
+                <input
+                  id="pg-include-all"
+                  type="checkbox"
+                  checked={includeAllProxies}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setIncludeAllProxies(next);
+                    if (!next) setExcludeTypes([]);
+                    clearErr();
+                  }}
+                />
+                <span>{t("group.includeAllProxies")}</span>
+              </label>
+
+              {includeAllProxies && (
+                <div className="stack" style={{ gap: 8 }}>
+                  <span className="text-xs muted">
+                    {t("group.dynamicMatchCount", { count: dynamicMatches.length })}
+                  </span>
+                  <div className="field">
+                    <span className="field-label">{t("group.excludeTypeLabel")}</span>
+                    <div className="exclude-type-chips" role="group" aria-label={t("group.excludeTypeLabel")}>
+                      {OUTBOUND_TYPE_CHOICES.map((ot) => {
+                        const active = excludeTypes.includes(ot);
+                        return (
+                          <button
+                            key={ot}
+                            type="button"
+                            aria-pressed={active}
+                            className={`type-chip mono${active ? " is-active" : ""}`}
+                            onClick={() => setExcludeTypes((cur) => toggleExcludeType(cur, ot))}
+                          >
+                            {ot}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {members.length === 0 ? (
-                <span className="text-xs muted">{t("group.noMembers")}</span>
+                <span className="text-xs muted">
+                  {includeAllProxies ? t("group.extraMembersHint") : t("group.noMembers")}
+                </span>
               ) : (
                 <ol className="member-list">
                   {members.map((m, idx) => (
@@ -382,15 +459,20 @@ export default function ProxyGroupDrawer({ group, outbounds, groups, onSaved, on
                   <select
                     id="pg-default"
                     value={defaultSelected}
-                    disabled={members.length === 0}
+                    disabled={selectionMembers.length === 0 && !defaultSelected}
                     onChange={(e) => setDefaultSelected(e.target.value)}
                   >
                     <option value="">{t("group.firstMember")}</option>
-                    {members.map((m) => (
+                    {selectionMembers.map((m) => (
                       <option key={m} value={m}>
                         {m}
                       </option>
                     ))}
+                    {defaultSelected && !selectionMembers.includes(defaultSelected) && (
+                      <option value={defaultSelected}>
+                        {t("rules.unavailable", { name: defaultSelected })}
+                      </option>
+                    )}
                   </select>
                 </div>
               </div>

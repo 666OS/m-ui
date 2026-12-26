@@ -164,6 +164,7 @@ export const en = {
   "groups.typeLoadBalance": "Load Balance",
   "groups.emptyTitle": "No proxy groups yet",
   "groups.emptyDesc": "Group outbounds into Select, URL Test, Fallback, or Load Balance policies, then point rules at them.",
+  "groups.allOutboundsBadge": "All outbounds ({count})",
   "groups.new": "New Proxy Group",
   "groups.deletedToast": "Proxy group deleted",
   "groups.switchErr": "Failed to switch proxy group",
@@ -916,6 +917,11 @@ export const en = {
   "group.expectedStatus": "Expected Status",
   "group.expectedStatusPlaceholder": "200/302/400-503 or *",
   "group.disableUdp": "Disable UDP",
+  "group.includeAllProxies": "Auto-include all enabled outbounds",
+  "group.dynamicMatchCount": "Currently matching {count} enabled outbounds",
+  "group.excludeTypeLabel": "Exclude Types",
+  "group.extraMembers": "Extra Members (optional)",
+  "group.extraMembersHint": "No extra members. Optionally pin DIRECT, REJECT, or another group.",
 } as const;
 
 export type I18nKey = keyof typeof en;

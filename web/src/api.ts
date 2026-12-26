@@ -315,6 +315,8 @@ export interface ProxyGroupPayload {
   proxies: string[];
   disable_udp?: boolean;
   default_selected?: string;
+  include_all_proxies?: boolean;
+  exclude_type?: string;
   tolerance?: number;
   strategy?: LoadBalanceStrategy;
   hash_key?: "in-user";

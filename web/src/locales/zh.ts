@@ -166,6 +166,7 @@ export const zh: Record<I18nKey, string> = {
   "groups.typeLoadBalance": "负载均衡",
   "groups.emptyTitle": "暂无策略组",
   "groups.emptyDesc": "将出站组合为 Select、URL Test、Fallback 或 Load Balance 策略组。",
+  "groups.allOutboundsBadge": "全部出站 ({count})",
   "groups.new": "新建策略组",
   "groups.deletedToast": "策略组已删除",
   "groups.switchErr": "切换策略组失败",
@@ -918,4 +919,9 @@ export const zh: Record<I18nKey, string> = {
   "group.expectedStatus": "期望状态码",
   "group.expectedStatusPlaceholder": "200/302/400-503 或 *",
   "group.disableUdp": "禁用 UDP",
+  "group.includeAllProxies": "自动包含全部已启用出站",
+  "group.dynamicMatchCount": "当前匹配 {count} 个启用出站",
+  "group.excludeTypeLabel": "排除类型",
+  "group.extraMembers": "额外成员（可选）",
+  "group.extraMembersHint": "未添加额外成员；可选固定 DIRECT、REJECT 或其他策略组。",
 };

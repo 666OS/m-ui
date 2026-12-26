@@ -29,6 +29,9 @@ func groupRowToSpec(g store.ProxyGroup) (protocol.ProxyGroupSpec, error) {
 	if err := json.Unmarshal([]byte(g.ProxiesJSON), &spec.Proxies); err != nil {
 		return protocol.ProxyGroupSpec{}, errs.New(errs.CodeStoreError, "corrupt proxy group members", "recreate the proxy group", err)
 	}
+	if spec.Proxies == nil {
+		spec.Proxies = []string{}
+	}
 	if err := json.Unmarshal([]byte(g.OptionsJSON), &spec.ProxyGroupOptions); err != nil {
 		return protocol.ProxyGroupSpec{}, errs.New(errs.CodeStoreError, "corrupt proxy group options", "recreate the proxy group", err)
 	}
@@ -36,7 +39,11 @@ func groupRowToSpec(g store.ProxyGroup) (protocol.ProxyGroupSpec, error) {
 }
 
 func groupSpecToRow(spec protocol.ProxyGroupSpec) (store.ProxyGroup, error) {
-	proxies, err := json.Marshal(spec.Proxies)
+	memberList := spec.Proxies
+	if memberList == nil {
+		memberList = []string{}
+	}
+	proxies, err := json.Marshal(memberList)
 	if err != nil {
 		return store.ProxyGroup{}, errs.New(errs.CodeValidationError, "Failed to encode proxy group members.", "Check the form fields and try again.", err)
 	}
@@ -74,10 +81,24 @@ func compileProxyGroups(specs []protocol.ProxyGroupSpec) []map[string]any {
 	return out
 }
 
+func dynamicOutboundNames(items []store.Outbound, excludeType string) []string {
+	list := make([]protocol.DynamicOutbound, len(items))
+	for i, ob := range items {
+		list[i] = protocol.DynamicOutbound{Name: ob.Name, Type: ob.Type, Enabled: ob.Enabled}
+	}
+	return protocol.MatchDynamicGroupOutbounds(list, excludeType)
+}
+
 func (a *App) groupRefs(ctx context.Context, excludeID int64) (protocol.GroupRefs, error) {
-	outbounds, err := a.enabledOutboundNames(ctx)
+	items, err := a.store.ListOutbounds(ctx, true)
 	if err != nil {
 		return protocol.GroupRefs{}, err
+	}
+	outbounds := make(map[string]struct{}, len(items))
+	outboundTypes := make(map[string]string, len(items))
+	for _, ob := range items {
+		outbounds[ob.Name] = struct{}{}
+		outboundTypes[ob.Name] = ob.Type
 	}
 	specs, _, err := loadProxyGroupSpecs(ctx, a.store)
 	if err != nil {
@@ -89,7 +110,7 @@ func (a *App) groupRefs(ctx context.Context, excludeID int64) (protocol.GroupRef
 			groups[s.Name] = s.Proxies
 		}
 	}
-	return protocol.GroupRefs{Outbounds: outbounds, Groups: groups}, nil
+	return protocol.GroupRefs{Outbounds: outbounds, OutboundTypes: outboundTypes, Groups: groups}, nil
 }
 
 func (a *App) ensureOutboundNameNotInGroups(ctx context.Context, name string) error {
@@ -291,8 +312,16 @@ func (a *App) SelectProxyGroup(ctx context.Context, id int64, target string) (Pr
 		return ProxyGroupView{}, errs.New(errs.CodeValidationError, "Only select groups can be switched manually.", "Use a select group.", nil)
 	}
 	target = strings.TrimSpace(target)
-	if !slices.Contains(spec.Proxies, target) {
-		return ProxyGroupView{}, errs.New(errs.CodeValidationError, fmt.Sprintf("%q is not a member of group %q.", target, spec.Name), "Pick one of the group members.", nil)
+	allowed := slices.Contains(spec.Proxies, target)
+	if !allowed && spec.IncludeAllProxies {
+		obs, err := a.store.ListOutbounds(ctx, true)
+		if err != nil {
+			return ProxyGroupView{}, err
+		}
+		allowed = slices.Contains(dynamicOutboundNames(obs, spec.ExcludeType), target)
+	}
+	if !allowed {
+		return ProxyGroupView{}, errs.New(errs.CodeValidationError, fmt.Sprintf("%q is not a member of group %q.", target, spec.Name), "Pick one of the group members or a matching enabled outbound.", nil)
 	}
 	pc, ok := a.controller.(mihomo.ProxyController)
 	if !ok {
