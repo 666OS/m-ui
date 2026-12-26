@@ -6,6 +6,29 @@ All notable changes to `m-ui` are documented in this file.
 
 - Nothing yet.
 
+## v0.1.2 - 2026-12-26
+
+### Added
+- **Share link import for new outbounds**: Added an **Import...** dialog to the New Outbound drawer supporting single-line URIs across all 13 outbound protocols (`vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`/`hy2://`, `tuic://`, `anytls://`, `socks5://`/`socks://`, `http://`/`https://`, `tt://`, `snell://`, `mierus://`/`mieru://`, and `shadowquic://`) to prefill form fields for review before saving, with safe `#name` conflict fallback and explicit warnings for insecure TLS flags or unsupported parameters.
+- **Dynamic proxy groups**: Added `include-all-proxies` and `exclude-type` options to Proxy Groups so groups can automatically include enabled outbounds and filter out specific protocol types without locking individual outbounds against edits or deletion.
+- **Hysteria2 obfuscation and TUIC congestion control**: Added end-to-end support for Hysteria2 `obfs`/`obfs-password` (Salamander) and TUIC `congestion_controller` in outbound forms, validation, YAML rendering, and share link import.
+
+### Improved
+- **Outbounds list freshness and layout**: Refreshed Outbounds, Proxy Groups, and Rules when switching tabs or returning to the window, prevented stale responses from overwriting newer state, truncated long server targets with hover tooltips, and kept action buttons on a single line.
+- **Disabled rule visibility in Used By**: Marked disabled rules explicitly inside the **Used By** popover so operators can immediately see why a referenced outbound or proxy group remains protected.
+- **Proxy group naming guard**: Disabled renaming a proxy group in the drawer while it is referenced by rules (matching outbound behavior) and moved initial focus to an editable control.
+
+### Fixed
+- **Consistent route name validation**: Applied the same naming checks to outbounds and proxy groups (rejecting `.`, `..`, slashes, commas, control characters, and reserved names) while continuing to allow Unicode, spaces, and emoji names.
+- **Stale API responses**: Added `Cache-Control: no-store` to dynamic JSON API responses and bypassed browser fetch caching so changes from other tabs, CLI, or API appear immediately.
+
+### Security
+- **Stateless, credential-safe URI parsing**: Restricted the URI parser endpoint to admin UI sessions, excluded it from audit logging, capped request and URI sizes, enforced pure in-memory parsing with no outbound requests (rejecting subscription or web URLs), rejected control characters across decoded fields, bounded numeric conversions, and prevented raw URIs or unknown parameter keys from leaking into errors or warnings.
+- **Obfuscation secret redaction**: Ensured Hysteria2 `obfs-password` values are masked in password inputs and redacted from bearer token responses and logs.
+
+### Upgrade Notes
+- **No database migration required**: New options are stored inside existing configuration fields; existing outbounds, proxy groups, and rules continue to work unchanged without automatic edits.
+
 ## v0.1.1 - 2026-12-25
 
 ### Added
