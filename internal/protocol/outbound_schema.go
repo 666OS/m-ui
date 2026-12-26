@@ -348,6 +348,25 @@ var (
 			SupportsUDP:      true,
 			DefaultUDP:       true,
 			SupportsALPN:     true,
+			Fields: []FieldSchema{
+				{
+					Name:        "obfs",
+					Type:        "select",
+					Label:       "Obfs",
+					Required:    false,
+					Default:     "",
+					Options:     []string{"", "salamander"},
+					Description: "Optional obfuscation mode (salamander).",
+				},
+				{
+					Name:        "obfs_password",
+					Type:        "string",
+					Label:       "Obfs Password",
+					Required:    false,
+					Default:     "",
+					Description: "Required when obfs is set to salamander.",
+				},
+			},
 		},
 		{
 			Type:             OutboundTUIC,
@@ -363,6 +382,17 @@ var (
 			SupportsUDP:      true,
 			DefaultUDP:       true,
 			SupportsALPN:     true,
+			Fields: []FieldSchema{
+				{
+					Name:        "congestion_controller",
+					Type:        "select",
+					Label:       "Congestion Controller",
+					Required:    false,
+					Default:     "",
+					Options:     []string{"", "cubic", "new_reno", "bbr"},
+					Description: "Optional QUIC congestion control algorithm.",
+				},
+			},
 		},
 		{
 			Type:                      OutboundAnyTLS,

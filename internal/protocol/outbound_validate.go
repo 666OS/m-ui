@@ -824,6 +824,42 @@ func NormalizeAndValidateOutbound(spec OutboundSpec) (OutboundSpec, error) {
 		if err != nil {
 			return OutboundSpec{}, err
 		}
+		if spec.Type == OutboundHysteria2 {
+			var obfs, obfsPass string
+			if spec.Config.Options != nil {
+				if raw, exists := spec.Config.Options["obfs"]; exists && raw != nil {
+					s, ok := raw.(string)
+					if !ok {
+						return OutboundSpec{}, errs.New(errs.CodeValidationError, "Invalid Hysteria2 obfs value.", "Use salamander or leave empty.", nil)
+					}
+					obfs = strings.ToLower(strings.TrimSpace(s))
+				}
+				if raw, exists := spec.Config.Options["obfs_password"]; exists && raw != nil {
+					s, ok := raw.(string)
+					if !ok {
+						return OutboundSpec{}, errs.New(errs.CodeValidationError, "Invalid Hysteria2 obfs_password value.", "Enter a single-line obfuscation password.", nil)
+					}
+					if hasControlChar(s) {
+						return OutboundSpec{}, errs.New(errs.CodeValidationError, "Hysteria2 obfs_password cannot contain control characters or line breaks.", "Use a single-line obfuscation password.", nil)
+					}
+					obfsPass = strings.TrimSpace(s)
+				}
+			}
+			switch obfs {
+			case "":
+				spec.Config.Options = nil
+			case "salamander":
+				if obfsPass == "" {
+					return OutboundSpec{}, errs.New(errs.CodeValidationError, "Hysteria2 obfs_password is required when obfs is salamander.", "Enter the obfuscation password or clear obfs.", nil)
+				}
+				spec.Config.Options = map[string]any{
+					"obfs":          "salamander",
+					"obfs_password": obfsPass,
+				}
+			default:
+				return OutboundSpec{}, errs.New(errs.CodeValidationError, "Unsupported Hysteria2 obfs mode.", "Use salamander or leave empty.", nil)
+			}
+		}
 		spec.Config.Security = sec
 		spec.Config.Transport = TransportSpec{Type: schema.DefaultTransport}
 		spec.Config.TLS = nextTLS
@@ -867,6 +903,24 @@ func NormalizeAndValidateOutbound(spec OutboundSpec) (OutboundSpec, error) {
 		sec, nextTLS, err := validateOutboundSecurity(secMode, spec.Config.Security, tlsOpts)
 		if err != nil {
 			return OutboundSpec{}, err
+		}
+		var cc string
+		if spec.Config.Options != nil {
+			if raw, exists := spec.Config.Options["congestion_controller"]; exists && raw != nil {
+				s, ok := raw.(string)
+				if !ok {
+					return OutboundSpec{}, errs.New(errs.CodeValidationError, "Invalid TUIC v5 congestion_controller value.", "Use one of: cubic, new_reno, bbr.", nil)
+				}
+				cc = strings.ToLower(strings.TrimSpace(s))
+			}
+		}
+		switch cc {
+		case "":
+			spec.Config.Options = nil
+		case "cubic", "new_reno", "bbr":
+			spec.Config.Options = map[string]any{"congestion_controller": cc}
+		default:
+			return OutboundSpec{}, errs.New(errs.CodeValidationError, "Unsupported TUIC v5 congestion_controller.", "Use one of: cubic, new_reno, bbr, or leave empty.", nil)
 		}
 		spec.Config.Security = sec
 		spec.Config.Transport = TransportSpec{Type: schema.DefaultTransport}

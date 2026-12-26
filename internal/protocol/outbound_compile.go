@@ -38,6 +38,19 @@ func CompileOutboundClientProxy(spec OutboundSpec) (ClientProxyIR, error) {
 		cp.SkipCertVerify = norm.Config.TLS.SkipCertVerify
 		cp.ClientFingerprint = norm.Config.TLS.ClientFingerprint
 	}
+	if norm.Type == OutboundHysteria2 && norm.Config.Options != nil {
+		if obfs, ok := norm.Config.Options["obfs"].(string); ok && obfs != "" {
+			cp.Obfs = obfs
+			if pw, ok := norm.Config.Options["obfs_password"].(string); ok {
+				cp.ObfsPass = pw
+			}
+		}
+	}
+	if norm.Type == OutboundTUIC && norm.Config.Options != nil {
+		if cc, ok := norm.Config.Options["congestion_controller"].(string); ok && cc != "" {
+			cp.Congestion = cc
+		}
+	}
 	return cp, nil
 }
 

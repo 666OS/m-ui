@@ -506,13 +506,18 @@ func EncodeTrustTunnelURI(cp ClientProxyIR) (string, error) {
 }
 
 func DecodeTrustTunnelURI(rawURI string) (TrustTunnelURI, error) {
+	out, _, err := decodeTrustTunnelURI(rawURI)
+	return out, err
+}
+
+func decodeTrustTunnelURI(rawURI string) (TrustTunnelURI, string, error) {
 	if len(rawURI) > maxTrustTunnelURILen {
-		return TrustTunnelURI{}, errs.New(errs.CodeValidationError, "TrustTunnel URI exceeds maximum length", "keep tt:// URI within 16 KB", nil)
+		return TrustTunnelURI{}, "", errs.New(errs.CodeValidationError, "TrustTunnel URI exceeds maximum length", "keep tt:// URI within 16 KB", nil)
 	}
-	if !strings.HasPrefix(rawURI, "tt://?") {
-		return TrustTunnelURI{}, errs.New(errs.CodeValidationError, "invalid TrustTunnel URI prefix", "expected tt://?...", nil)
+	if len(rawURI) < 6 || !strings.EqualFold(rawURI[:6], "tt://?") {
+		return TrustTunnelURI{}, "", errs.New(errs.CodeValidationError, "invalid TrustTunnel URI prefix", "expected tt://?...", nil)
 	}
-	rest := strings.TrimPrefix(rawURI, "tt://?")
+	rest := rawURI[6:]
 	var fragment string
 	if idx := strings.IndexByte(rest, '#'); idx >= 0 {
 		rawFrag := rest[idx+1:]
@@ -524,11 +529,11 @@ func DecodeTrustTunnelURI(rawURI string) (TrustTunnelURI, error) {
 		}
 	}
 	if rest == "" || strings.Contains(rest, "=") {
-		return TrustTunnelURI{}, errs.New(errs.CodeValidationError, "invalid TrustTunnel base64url payload", "use unpadded base64url encoding", nil)
+		return TrustTunnelURI{}, "", errs.New(errs.CodeValidationError, "invalid TrustTunnel base64url payload", "use unpadded base64url encoding", nil)
 	}
 	buf, err := base64.RawURLEncoding.DecodeString(rest)
 	if err != nil {
-		return TrustTunnelURI{}, errs.New(errs.CodeValidationError, "failed to decode TrustTunnel URI payload", "check base64url encoding", err)
+		return TrustTunnelURI{}, "", errs.New(errs.CodeValidationError, "failed to decode TrustTunnel URI payload", "check base64url encoding", err)
 	}
 
 	out := TrustTunnelURI{
@@ -540,14 +545,14 @@ func DecodeTrustTunnelURI(rawURI string) (TrustTunnelURI, error) {
 		var tag, length uint64
 		tag, off, err = readQUICVarInt(buf, off)
 		if err != nil {
-			return TrustTunnelURI{}, err
+			return TrustTunnelURI{}, "", err
 		}
 		length, off, err = readQUICVarInt(buf, off)
 		if err != nil {
-			return TrustTunnelURI{}, err
+			return TrustTunnelURI{}, "", err
 		}
 		if length > uint64(len(buf)-off) {
-			return TrustTunnelURI{}, errs.New(errs.CodeValidationError, "truncated TrustTunnel TLV value", "provide a valid tt:// URI", nil)
+			return TrustTunnelURI{}, "", errs.New(errs.CodeValidationError, "truncated TrustTunnel TLV value", "provide a valid tt:// URI", nil)
 		}
 		val := buf[off : off+int(length)]
 		off += int(length)
@@ -556,7 +561,7 @@ func DecodeTrustTunnelURI(rawURI string) (TrustTunnelURI, error) {
 		case ttTagVersion:
 			ver, nextOff, vErr := readQUICVarInt(val, 0)
 			if vErr != nil || nextOff != len(val) {
-				return TrustTunnelURI{}, errs.New(errs.CodeValidationError, "invalid TrustTunnel version TLV", "expected RFC 9000 varint version", vErr)
+				return TrustTunnelURI{}, "", errs.New(errs.CodeValidationError, "invalid TrustTunnel version TLV", "expected RFC 9000 varint version", vErr)
 			}
 			out.Version = ver
 		case ttTagHostname:
@@ -565,10 +570,10 @@ func DecodeTrustTunnelURI(rawURI string) (TrustTunnelURI, error) {
 			addr := string(val)
 			host, portStr, splitErr := net.SplitHostPort(addr)
 			if splitErr != nil || strings.TrimSpace(host) == "" {
-				return TrustTunnelURI{}, errs.New(errs.CodeValidationError, fmt.Sprintf("invalid TrustTunnel address %q", addr), "expected host:port", splitErr)
+				return TrustTunnelURI{}, "", errs.New(errs.CodeValidationError, "invalid TrustTunnel address", "expected host:port", splitErr)
 			}
 			if _, ok := parseDigitsPort(strings.TrimSpace(portStr)); !ok {
-				return TrustTunnelURI{}, errs.New(errs.CodeValidationError, fmt.Sprintf("invalid TrustTunnel address port in %q", addr), "port must be between 1 and 65535", nil)
+				return TrustTunnelURI{}, "", errs.New(errs.CodeValidationError, "invalid TrustTunnel address port", "port must be between 1 and 65535", nil)
 			}
 			out.Addresses = append(out.Addresses, addr)
 		case ttTagCustomSNI:
@@ -579,12 +584,12 @@ func DecodeTrustTunnelURI(rawURI string) (TrustTunnelURI, error) {
 			out.Password = string(val)
 		case ttTagSkipVerification:
 			if len(val) != 1 || (val[0] != 0x00 && val[0] != 0x01) {
-				return TrustTunnelURI{}, errs.New(errs.CodeValidationError, "invalid TrustTunnel skip_verification TLV", "expected 1-byte boolean 0x00 or 0x01", nil)
+				return TrustTunnelURI{}, "", errs.New(errs.CodeValidationError, "invalid TrustTunnel skip_verification TLV", "expected 1-byte boolean 0x00 or 0x01", nil)
 			}
 			out.SkipVerification = val[0] == 0x01
 		case ttTagUpstreamProtocol:
 			if len(val) != 1 || (val[0] != TrustTunnelUpstreamHTTP2 && val[0] != TrustTunnelUpstreamHTTP3) {
-				return TrustTunnelURI{}, errs.New(errs.CodeValidationError, "invalid TrustTunnel upstream_protocol TLV", "expected 0x01 (http2) or 0x02 (http3)", nil)
+				return TrustTunnelURI{}, "", errs.New(errs.CodeValidationError, "invalid TrustTunnel upstream_protocol TLV", "expected 0x01 (http2) or 0x02 (http3)", nil)
 			}
 			out.UpstreamProtocol = val[0]
 		case ttTagName:
@@ -597,15 +602,17 @@ func DecodeTrustTunnelURI(rawURI string) (TrustTunnelURI, error) {
 	} else {
 		out.SNI = out.Hostname
 	}
+	explicitName := fragment
+	if explicitName == "" {
+		explicitName = tlvName
+	}
 	switch {
-	case fragment != "":
-		out.Name = fragment
-	case tlvName != "":
-		out.Name = tlvName
+	case explicitName != "":
+		out.Name = explicitName
 	case len(out.Addresses) > 0:
 		out.Name = out.Addresses[0]
 	default:
 		out.Name = out.Hostname
 	}
-	return out, nil
+	return out, explicitName, nil
 }

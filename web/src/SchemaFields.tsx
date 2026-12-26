@@ -78,7 +78,7 @@ export default function SchemaFields({
               >
                 {f.options.map((opt) => (
                   <option key={opt} value={opt}>
-                    {opt}
+                    {opt === "" ? t("drawer.none") : opt}
                   </option>
                 ))}
               </select>
@@ -87,10 +87,12 @@ export default function SchemaFields({
           );
         }
         const gen = generators?.[f.name];
+        const isSecret = f.name === "obfs_password";
         const inputEl = (
           <input
             id={id}
-            type={f.type === "int" ? "number" : "text"}
+            type={f.type === "int" ? "number" : isSecret ? "password" : "text"}
+            autoComplete={isSecret ? "new-password" : undefined}
             className={gen ? "mono" : undefined}
             min={f.type === "int" ? 0 : undefined}
             step={f.type === "int" ? 1 : undefined}

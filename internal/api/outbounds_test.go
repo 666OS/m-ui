@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -328,5 +329,75 @@ func TestOutboundSchemasAPI(t *testing.T) {
 				t.Fatalf("outbound schema entry %v missing required key %q", entry["type"], k)
 			}
 		}
+	}
+}
+
+func TestOutboundObfsPasswordRedactionAndParseURI(t *testing.T) {
+	ts, app, _, initPW := newTestServer(t)
+	defer ts.Close()
+	cookie := loginAndChangePassword(t, ts, initPW)
+
+	obfsSecret := "OBFS_SECRET_TOKEN_42"
+	// Parse URI returns salamander fields via session cookie and leaves no audit entry.
+	resp, env := doJSON(t, ts, http.MethodPost, "/api/outbounds/parse-uri", map[string]any{
+		"uri": "hy2://node-pw@example.com:443?obfs=salamander&obfs-password=" + obfsSecret + "#out-hy",
+	}, cookie)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("parse-uri hy2 salamander failed: %d (%+v)", resp.StatusCode, env)
+	}
+	var parsed protocol.ParsedOutboundURI
+	if err := json.Unmarshal(env.Data, &parsed); err != nil {
+		t.Fatalf("unmarshal parsed: %v", err)
+	}
+	if parsed.Config.Options["obfs"] != "salamander" || parsed.Config.Options["obfs_password"] != obfsSecret {
+		t.Fatalf("unexpected parsed options: %+v", parsed.Config.Options)
+	}
+
+	// Control-char obfs-password rejected without echoing secret.
+	resp, badEnv := doJSON(t, ts, http.MethodPost, "/api/outbounds/parse-uri", map[string]any{
+		"uri": "hy2://node-pw@example.com:443?obfs=salamander&obfs-password=bad%0d%0a" + obfsSecret,
+	}, cookie)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for ctrl obfs-password, got %d", resp.StatusCode)
+	}
+	if strings.Contains(badEnv.Message+badEnv.Hint, obfsSecret) {
+		t.Fatalf("error leaked obfs-password: %+v", badEnv)
+	}
+
+	// No audit log entries should contain obfsSecret.
+	logs, err := app.ListAuditLogs(context.Background(), 50, "")
+	if err != nil {
+		t.Fatalf("ListAuditLogs: %v", err)
+	}
+	for _, l := range logs {
+		if strings.Contains(l.Action+" "+l.Target+" "+l.Summary, obfsSecret) {
+			t.Fatalf("audit log leaked obfs-password: %+v", l)
+		}
+	}
+
+	// Persisted outbound obfs_password is redacted for Bearer token reads.
+	cfgJSON := `{"password":"node-pw","security":{"mode":"tls"},"options":{"obfs":"salamander","obfs_password":"` + obfsSecret + `"}}`
+	resp, createEnv := doJSON(t, ts, http.MethodPost, "/api/outbounds", map[string]any{
+		"name": "out-hy", "type": "hysteria2", "server": "example.com", "port": 443,
+		"config_json": cfgJSON, "enabled": true,
+	}, cookie)
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		t.Fatalf("create hy2 outbound failed: %d (%+v)", resp.StatusCode, createEnv)
+	}
+	_, readTok, err := app.CreateAPIToken(context.Background(), "tok-read-obfs", service.TokenRoleRead, nil)
+	if err != nil {
+		t.Fatalf("CreateAPIToken: %v", err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/outbounds", nil)
+	req.Header.Set("Authorization", "Bearer "+readTok)
+	rr, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("bearer GET /api/outbounds: %v", err)
+	}
+	defer func() { _ = rr.Body.Close() }()
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(rr.Body)
+	if rr.StatusCode != http.StatusOK || strings.Contains(buf.String(), obfsSecret) {
+		t.Fatalf("bearer GET /api/outbounds leaked obfs_password or failed: %d %s", rr.StatusCode, buf.String())
 	}
 }

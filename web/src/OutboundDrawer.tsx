@@ -249,6 +249,11 @@ export default function OutboundDrawer({
   const ciphers = activeSchema?.ciphers ?? schema?.ss_ciphers ?? [];
   const fingerprints = schema?.fingerprints ?? [];
   const extraFields = activeSchema?.fields ?? [];
+  const visibleExtraFields = useMemo(() => {
+    if (type !== "hysteria2") return extraFields;
+    const obfs = String(extraOptions.obfs ?? "");
+    return extraFields.filter((f) => f.name !== "obfs_password" || obfs === "salamander");
+  }, [type, extraFields, extraOptions.obfs]);
 
   const handleTypeChange = (nextType: OutboundType) => {
     const nextSchema = schemaMap.get(nextType);
@@ -460,9 +465,9 @@ export default function OutboundDrawer({
     if (supportsCipher) {
       cfg.cipher = cipher;
     }
-    if (extraFields.length > 0) {
+    if (visibleExtraFields.length > 0) {
       const opts: Record<string, unknown> = {};
-      for (const f of extraFields) {
+      for (const f of visibleExtraFields) {
         const rawVal = extraOptions[f.name] ?? f.default;
         if (f.type === "int") {
           const parsed = rawVal === "" || rawVal === undefined ? 0 : Number(rawVal);
@@ -771,14 +776,18 @@ export default function OutboundDrawer({
                       </div>
                     )}
 
-                    {extraFields.length > 0 && (
+                    {visibleExtraFields.length > 0 && (
                       <SchemaFields
-                        fields={extraFields}
+                        fields={visibleExtraFields}
                         values={extraOptions}
                         idPrefix="ob-opt"
                         proto={type}
                         onChange={(fieldName, value) =>
-                          setExtraOptions((prev) => ({ ...prev, [fieldName]: value }))
+                          setExtraOptions((prev) =>
+                            fieldName === "obfs" && value !== "salamander"
+                              ? { ...prev, [fieldName]: value, obfs_password: "" }
+                              : { ...prev, [fieldName]: value }
+                          )
                         }
                       />
                     )}

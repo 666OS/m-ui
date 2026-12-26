@@ -44,6 +44,16 @@ func newQueryReader(rawQuery string) (*queryReader, error) {
 	if err != nil {
 		return nil, errs.New(errs.CodeValidationError, "Invalid URI query parameters.", "Check the share link formatting.", nil)
 	}
+	for k, vals := range v {
+		if hasControlChar(k) {
+			return nil, uriErr("Invalid control character in URI query parameter.", "Remove line breaks and control characters from the share URI.")
+		}
+		for _, val := range vals {
+			if hasControlChar(val) {
+				return nil, uriErr("Invalid control character in URI query parameter.", "Remove line breaks and control characters from the share URI.")
+			}
+		}
+	}
 	return &queryReader{values: v, used: make(map[string]struct{}, len(v))}, nil
 }
 
@@ -361,6 +371,23 @@ func validateDecodedURIStrings(p ParsedOutboundURI) error {
 			}
 		}
 	}
+	for k, v := range p.Config.Options {
+		if err := check("option key", k); err != nil {
+			return err
+		}
+		switch tv := v.(type) {
+		case string:
+			if err := check("option value", tv); err != nil {
+				return err
+			}
+		case []string:
+			for _, item := range tv {
+				if err := check("option value", item); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -405,8 +432,14 @@ func ParseOutboundURI(raw string) (ParsedOutboundURI, error) {
 		parsed, err = parseSocks5URI(trimmed, scheme)
 	case "http", "https":
 		parsed, err = parseHTTPURI(trimmed, scheme)
-	case "tt", "snell", "mierus", "mieru", "shadowquic":
-		return ParsedOutboundURI{}, uriErr(fmt.Sprintf("Protocol %q is not supported for URI import yet.", scheme), "Enter this outbound manually.")
+	case "tt":
+		parsed, err = parseTrustTunnelURI(trimmed)
+	case "snell":
+		parsed, err = parseSnellURI(trimmed)
+	case "mierus", "mieru":
+		parsed, err = parseMieruURI(trimmed)
+	case "shadowquic":
+		parsed, err = parseShadowQUICURI(trimmed)
 	case "wireguard", "wg", "ssh", "ssr", "hysteria", "naive+https", "naive+quic", "juicity":
 		return ParsedOutboundURI{}, uriErr(fmt.Sprintf("Unsupported outbound protocol %q.", scheme), "Choose one of the supported outbound protocols.")
 	default:
@@ -776,8 +809,24 @@ func parseHysteria2URI(raw string) (ParsedOutboundURI, error) {
 	sni := q.getAny("sni", "peer")
 	alpn := splitALPN(q.get("alpn"))
 	insecure := parseURIBool(q.getAny("insecure", "allowInsecure", "allow_insecure"))
-	if q.get("obfs") != "" || q.get("obfs-password") != "" || q.has("obfs") || q.has("obfs-password") {
-		warnings = append(warnings, "Hysteria2 obfuscation parameters (obfs/obfs-password) are not supported by the outbound form and were ignored.")
+	rawObfs := strings.ToLower(q.get("obfs"))
+	rawObfsPass := q.get("obfs-password")
+	var opts map[string]any
+	switch rawObfs {
+	case "":
+		if rawObfsPass != "" {
+			warnings = append(warnings, "Hysteria2 obfs-password without obfs=salamander was ignored.")
+		}
+	case "salamander":
+		if rawObfsPass == "" {
+			return ParsedOutboundURI{}, uriErr("Hysteria2 obfs=salamander requires obfs-password.", "Include obfs-password in the share URI or remove obfs.")
+		}
+		opts = map[string]any{
+			"obfs":          "salamander",
+			"obfs_password": rawObfsPass,
+		}
+	default:
+		warnings = append(warnings, "Unsupported Hysteria2 obfs type was ignored.")
 	}
 	if q.get("mport") != "" || q.has("mport") {
 		warnings = append(warnings, "Hysteria2 port hopping (mport) is not supported by the outbound form and were ignored.")
@@ -785,12 +834,13 @@ func parseHysteria2URI(raw string) (ParsedOutboundURI, error) {
 	if q.get("pinSHA256") != "" || q.has("pinSHA256") {
 		warnings = append(warnings, "Hysteria2 certificate pinning (pinSHA256) is not supported by the outbound form and was ignored.")
 	}
-	q.mark("obfs", "obfs-password", "mport", "pinSHA256")
+	q.mark("mport", "pinSHA256")
 	q.warnUnknown(&warnings)
 
 	cfg := OutboundConfig{
 		Password: password,
 		Security: SecuritySpec{Mode: SecurityTLS, ALPN: alpn},
+		Options:  opts,
 	}
 	if sni != "" || insecure {
 		cfg.TLS = &OutboundTLSOptions{ServerName: sni, SkipCertVerify: insecure}
@@ -819,8 +869,14 @@ func parseTUICURI(raw string) (ParsedOutboundURI, error) {
 	sni := q.getAny("sni", "peer")
 	alpn := splitALPN(q.get("alpn"))
 	insecure := parseURIBool(q.getAny("allow_insecure", "allowInsecure", "insecure"))
-	if q.getAny("congestion_control", "congestion-controller") != "" {
-		warnings = append(warnings, "TUIC congestion_control is not supported by the outbound form and was ignored.")
+	var opts map[string]any
+	if rawCC := strings.ToLower(q.getAny("congestion_control", "congestion-control", "congestion-controller")); rawCC != "" {
+		switch rawCC {
+		case "cubic", "new_reno", "bbr":
+			opts = map[string]any{"congestion_controller": rawCC}
+		default:
+			warnings = append(warnings, "Unsupported TUIC congestion_control value was ignored.")
+		}
 	}
 	q.warnUnknown(&warnings)
 
@@ -828,6 +884,7 @@ func parseTUICURI(raw string) (ParsedOutboundURI, error) {
 		UUID:     uuid,
 		Password: password,
 		Security: SecuritySpec{Mode: SecurityTLS, ALPN: alpn},
+		Options:  opts,
 	}
 	if sni != "" || insecure {
 		cfg.TLS = &OutboundTLSOptions{ServerName: sni, SkipCertVerify: insecure}
@@ -967,4 +1024,280 @@ func parseHTTPURI(raw string, scheme string) (ParsedOutboundURI, error) {
 		}
 	}
 	return ParsedOutboundURI{Name: u.Fragment, Type: OutboundHTTP, Server: u.Hostname(), Port: port, Config: cfg, Warnings: warnings}, nil
+}
+
+func parseTrustTunnelURI(raw string) (ParsedOutboundURI, error) {
+	tt, explicitName, err := decodeTrustTunnelURI(raw)
+	if err != nil {
+		return ParsedOutboundURI{}, err
+	}
+	var warnings []string
+	var server string
+	var port int
+	if len(tt.Addresses) > 0 {
+		host, portStr, splitErr := net.SplitHostPort(tt.Addresses[0])
+		if splitErr != nil || strings.TrimSpace(host) == "" {
+			return ParsedOutboundURI{}, uriErr("Invalid TrustTunnel address.", "Expected host:port.")
+		}
+		p, ok := parseDigitsPort(strings.TrimSpace(portStr))
+		if !ok {
+			return ParsedOutboundURI{}, uriErr("Invalid TrustTunnel address port.", "Port must be between 1 and 65535.")
+		}
+		server = strings.TrimSpace(host)
+		port = p
+		if len(tt.Addresses) > 1 {
+			warnings = append(warnings, "TrustTunnel URI contained multiple addresses; imported only the first address.")
+		}
+	} else {
+		server = strings.TrimSpace(tt.Hostname)
+		if server == "" {
+			return ParsedOutboundURI{}, uriErr("Missing server address in TrustTunnel URI.", "Include at least one address or hostname.")
+		}
+		port = 443
+	}
+
+	var opts map[string]any
+	if tt.UpstreamProtocol == TrustTunnelUpstreamHTTP3 {
+		opts = map[string]any{"quic": true}
+	}
+	var tlsOpts *OutboundTLSOptions
+	if tt.SNI != "" || tt.SkipVerification {
+		tlsOpts = &OutboundTLSOptions{
+			ServerName:     tt.SNI,
+			SkipCertVerify: tt.SkipVerification,
+		}
+	}
+	if tt.SkipVerification {
+		warnings = append(warnings, warnInsecureTLS)
+	}
+	cfg := OutboundConfig{
+		Username: tt.Username,
+		Password: tt.Password,
+		Security: SecuritySpec{Mode: SecurityTLS},
+		TLS:      tlsOpts,
+		Options:  opts,
+	}
+	return ParsedOutboundURI{
+		Name:     explicitName,
+		Type:     OutboundTrustTunnel,
+		Server:   server,
+		Port:     port,
+		Config:   cfg,
+		Warnings: warnings,
+	}, nil
+}
+
+func parseSnellURI(raw string) (ParsedOutboundURI, error) {
+	u, q, err := parseStandardProxyURL(raw, "Snell")
+	if err != nil {
+		return ParsedOutboundURI{}, err
+	}
+	port, err := parseURLPort(u, 0)
+	if err != nil {
+		return ParsedOutboundURI{}, err
+	}
+	queryPSK := q.get("psk")
+	var userPSK string
+	if u.User != nil {
+		userPSK = u.User.Username()
+		if p, ok := u.User.Password(); ok {
+			userPSK = userPSK + ":" + p
+		}
+	}
+	if hasControlChar(userPSK) {
+		return ParsedOutboundURI{}, uriErr("Invalid control character in Snell PSK.", "Remove line breaks and control characters from the share URI.")
+	}
+	userPSK = strings.TrimSpace(userPSK)
+	if queryPSK != "" && userPSK != "" && queryPSK != userPSK {
+		return ParsedOutboundURI{}, uriErr("Conflicting PSK values in Snell URI.", "Provide the PSK only in query or userinfo, not both.")
+	}
+	psk := queryPSK
+	if psk == "" {
+		psk = userPSK
+	}
+	if psk == "" {
+		return ParsedOutboundURI{}, uriErr("Missing PSK in Snell URI.", "Include psk=... or psk@host:port.")
+	}
+
+	verStr := q.getAny("version", "ver")
+	ver := SnellVersion5
+	if verStr != "" {
+		parsedVer, vErr := strconv.Atoi(verStr)
+		if vErr != nil {
+			return ParsedOutboundURI{}, uriErr("Invalid Snell version.", "Use Snell version 4, 5, or 6.")
+		}
+		if parsedVer == 3 {
+			return ParsedOutboundURI{}, uriErr("Snell version 3 is not supported.", "Use Snell version 4, 5, or 6.")
+		}
+		if parsedVer < SnellVersion4 || parsedVer > SnellVersion6 {
+			return ParsedOutboundURI{}, uriErr("Unsupported Snell version.", "Use Snell version 4, 5, or 6.")
+		}
+		ver = parsedVer
+	}
+
+	var warnings []string
+	opts := map[string]any{
+		"psk":     psk,
+		"version": ver,
+	}
+	rawMode := q.get("mode")
+	rawObfs := q.getAny("obfs", "obfs_mode")
+	rawObfsHost := q.getAny("obfs-host", "obfs_host")
+
+	if ver == SnellVersion6 {
+		if (rawObfs != "" && !strings.EqualFold(rawObfs, SnellObfsNone)) || rawObfsHost != "" {
+			warnings = append(warnings, "Snell v6 does not support obfs/obfs-host parameters; they were ignored.")
+		}
+		if rawMode != "" {
+			opts["mode"] = rawMode
+		}
+	} else {
+		if rawMode != "" {
+			warnings = append(warnings, "Snell mode parameter applies only to version 6 and was ignored.")
+		}
+		if rawObfs != "" {
+			opts["obfs_mode"] = strings.ToLower(rawObfs)
+		}
+		if rawObfsHost != "" {
+			opts["obfs_host"] = rawObfsHost
+		}
+	}
+
+	var udpPtr *bool
+	if q.has("udp") {
+		udpVal := parseURIBool(q.get("udp"))
+		udpPtr = &udpVal
+	}
+	q.warnUnknown(&warnings)
+
+	return ParsedOutboundURI{
+		Name:   u.Fragment,
+		Type:   OutboundSnell,
+		Server: u.Hostname(),
+		Port:   port,
+		Config: OutboundConfig{
+			Password: psk,
+			UDP:      udpPtr,
+			Options:  opts,
+		},
+		Warnings: warnings,
+	}, nil
+}
+
+func parseMieruURI(raw string) (ParsedOutboundURI, error) {
+	u, q, err := parseStandardProxyURL(raw, "Mieru")
+	if err != nil {
+		return ParsedOutboundURI{}, err
+	}
+	if u.User == nil {
+		return ParsedOutboundURI{}, uriErr("Missing username or password in Mieru URI.", "Expected mierus://username:password@host?port=2999.")
+	}
+	username := u.User.Username()
+	password, _ := u.User.Password()
+	if strings.TrimSpace(username) == "" || strings.TrimSpace(password) == "" {
+		return ParsedOutboundURI{}, uriErr("Missing username or password in Mieru URI.", "Expected mierus://username:password@host?port=2999.")
+	}
+
+	portQuery := q.get("port")
+	portRange := q.getAny("port-range", "port_range")
+	urlPort := strings.TrimSpace(u.Port())
+	if portRange != "" || strings.ContainsAny(portQuery, "-,/") {
+		return ParsedOutboundURI{}, uriErr("Mieru port ranges are not supported for outbound import.", "Use a single port number.")
+	}
+	var port int
+	if portQuery != "" {
+		p, pErr := strconv.Atoi(portQuery)
+		if pErr != nil || p < 1 || p > 65535 {
+			return ParsedOutboundURI{}, uriErr("Port must be between 1 and 65535.", "Check the port parameter in the Mieru URI.")
+		}
+		if urlPort != "" && urlPort != strconv.Itoa(p) {
+			return ParsedOutboundURI{}, uriErr("Conflicting port values in Mieru URI.", "Provide the same port or specify it only once.")
+		}
+		port = p
+	} else {
+		port, err = parseURLPort(u, 0)
+		if err != nil {
+			return ParsedOutboundURI{}, err
+		}
+	}
+
+	opts := map[string]any{}
+	if tr := q.getAny("protocol", "transport"); tr != "" {
+		opts["transport"] = tr
+	}
+	if mux := q.get("multiplexing"); mux != "" {
+		opts["multiplexing"] = mux
+	}
+	if hs := q.getAny("handshake-mode", "handshake_mode"); hs != "" {
+		opts["handshake_mode"] = hs
+	}
+	if pat := q.getAny("traffic-pattern", "traffic_pattern"); pat != "" {
+		opts["traffic_pattern"] = pat
+	}
+	q.mark("profile")
+
+	var warnings []string
+	q.warnUnknown(&warnings)
+
+	return ParsedOutboundURI{
+		Name:   u.Fragment,
+		Type:   OutboundMieru,
+		Server: u.Hostname(),
+		Port:   port,
+		Config: OutboundConfig{
+			Username: username,
+			Password: password,
+			Options:  opts,
+		},
+		Warnings: warnings,
+	}, nil
+}
+
+func parseShadowQUICURI(raw string) (ParsedOutboundURI, error) {
+	u, q, err := parseStandardProxyURL(raw, "ShadowQUIC")
+	if err != nil {
+		return ParsedOutboundURI{}, err
+	}
+	if u.User == nil {
+		return ParsedOutboundURI{}, uriErr("Missing username or password in ShadowQUIC URI.", "Expected shadowquic://username:password@host:port.")
+	}
+	username := u.User.Username()
+	password, _ := u.User.Password()
+	if strings.TrimSpace(username) == "" || strings.TrimSpace(password) == "" {
+		return ParsedOutboundURI{}, uriErr("Missing username or password in ShadowQUIC URI.", "Expected shadowquic://username:password@host:port.")
+	}
+	port, err := parseURLPort(u, 443)
+	if err != nil {
+		return ParsedOutboundURI{}, err
+	}
+
+	opts := map[string]any{}
+	if sni := q.getAny("sni", "peer"); sni != "" {
+		opts["sni"] = sni
+	}
+	if alpn := splitALPN(q.get("alpn")); len(alpn) > 0 {
+		opts["alpn"] = alpn
+	}
+	if zr := q.getAny("zero-rtt", "zero_rtt"); zr != "" {
+		opts["zero_rtt"] = parseURIBool(zr)
+	}
+	if cc := q.getAny("congestion-controller", "congestion_controller"); cc != "" {
+		opts["congestion_controller"] = cc
+	}
+
+	var warnings []string
+	q.warnUnknown(&warnings)
+
+	return ParsedOutboundURI{
+		Name:   u.Fragment,
+		Type:   OutboundShadowQUIC,
+		Server: u.Hostname(),
+		Port:   port,
+		Config: OutboundConfig{
+			Username: username,
+			Password: password,
+			Options:  opts,
+		},
+		Warnings: warnings,
+	}, nil
 }
