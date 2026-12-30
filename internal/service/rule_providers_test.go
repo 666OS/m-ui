@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,10 +16,7 @@ import (
 )
 
 func TestRuleProvidersGuardsAndLiveMihomoTest(t *testing.T) {
-	mihomoBin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Fatalf("mihomo binary required for live validation: %v", err)
-	}
+	mihomoBin := requireMihomo(t)
 
 	ctx := context.Background()
 	app, paths, _, _, _ := newTestApp(t)
@@ -157,7 +153,7 @@ func TestRuleProviderProxyBlocksOutboundAndGroupMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
 	app := NewApp(st, paths, nil, nil)
 

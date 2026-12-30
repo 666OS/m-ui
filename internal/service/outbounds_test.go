@@ -7,65 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/666OS/m-ui/internal/config"
 	"github.com/666OS/m-ui/internal/errs"
 	"github.com/666OS/m-ui/internal/mihomo"
 	"github.com/666OS/m-ui/internal/protocol"
 	"github.com/666OS/m-ui/internal/store"
 )
-
-type toggleValidator struct {
-	fail atomic.Bool
-}
-
-func (v *toggleValidator) TestConfig(context.Context, string, string, string) error {
-	if v.fail.Load() {
-		return errs.New(errs.CodeConfigTestFailed, "simulated mihomo -t failure", "fix config", nil)
-	}
-	return nil
-}
-
-type toggleController struct {
-	failReload atomic.Bool
-}
-
-func (c *toggleController) Version(context.Context) (mihomo.VersionInfo, error) {
-	return mihomo.VersionInfo{Meta: true, Version: "v1.19.35"}, nil
-}
-func (c *toggleController) ReloadConfig(context.Context, string) error {
-	if c.failReload.CompareAndSwap(true, false) {
-		return errs.New(errs.CodeConfigReloadFail, "simulated reload failure", "check runtime", nil)
-	}
-	return nil
-}
-func (c *toggleController) DeleteConnection(context.Context, string) error { return nil }
-
-func newTestApp(t *testing.T) (*App, config.Paths, *store.Store, *toggleValidator, *toggleController) {
-	t.Helper()
-	base := t.TempDir()
-	paths := config.DefaultPaths(filepath.Join(base, "data"), filepath.Join(base, "run"), "mihomo")
-	if err := paths.EnsureDirs(); err != nil {
-		t.Fatalf("EnsureDirs: %v", err)
-	}
-	st, err := store.Open(context.Background(), paths.DBPath)
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	v := &toggleValidator{}
-	c := &toggleController{}
-	pipeline := mihomo.NewPipeline(paths, v, c)
-	app := NewApp(st, paths, pipeline, c).WithPortChecker(func(string, int, string) error { return nil })
-	return app, paths, st, v, c
-}
 
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
@@ -73,10 +25,7 @@ func mustJSON(v any) string {
 }
 
 func TestOutboundsFullMatrixLiveMihomoTestAndDeterminism(t *testing.T) {
-	bin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Fatalf("mihomo binary required for live validation: %v", err)
-	}
+	bin := requireMihomo(t)
 
 	ctx := context.Background()
 	app, paths, _, _, _ := newTestApp(t)

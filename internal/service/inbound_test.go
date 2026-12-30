@@ -4,48 +4,16 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/666OS/m-ui/internal/config"
 	"github.com/666OS/m-ui/internal/errs"
 	"github.com/666OS/m-ui/internal/mihomo"
 	"github.com/666OS/m-ui/internal/protocol"
 	"github.com/666OS/m-ui/internal/store"
 )
-
-type noopValidator struct{}
-
-func (noopValidator) TestConfig(context.Context, string, string, string) error { return nil }
-
-type noopController struct{}
-
-func (noopController) Version(context.Context) (mihomo.VersionInfo, error) {
-	return mihomo.VersionInfo{Meta: true, Version: "v1.19.20"}, nil
-}
-func (noopController) ReloadConfig(context.Context, string) error { return nil }
-func (noopController) DeleteConnection(context.Context, string) error { return nil }
-
-func newTestInboundApp(t *testing.T) (*App, config.Paths, *store.Store) {
-	t.Helper()
-	base := t.TempDir()
-	paths := config.DefaultPaths(filepath.Join(base, "data"), filepath.Join(base, "run"), "mihomo")
-	if err := paths.EnsureDirs(); err != nil {
-		t.Fatalf("EnsureDirs: %v", err)
-	}
-	st, err := store.Open(context.Background(), paths.DBPath)
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	pipeline := mihomo.NewPipeline(paths, noopValidator{}, noopController{})
-	app := NewApp(st, paths, pipeline, nil)
-	app.WithPortChecker(func(string, int, string) error { return nil })
-	return app, paths, st
-}
 
 const testVLESSRealityConfigJSON = `{"schema_version":2,"security":{"mode":"reality","reality":{"dest":"example.com:443","server_names":["example.com"]}},"transport":{"type":"raw"},"options":{"flow":"xtls-rprx-vision"}}`
 
@@ -118,7 +86,8 @@ func TestInboundServiceRenderAllEnabledAndSkipDisabled(t *testing.T) {
 		t.Fatalf("RenderConfig: %v", err)
 	}
 
-	if bin, err := exec.LookPath("mihomo"); err == nil {
+	t.Run("live_mihomo", func(t *testing.T) {
+		bin := requireMihomo(t)
 		tmpCfg := filepath.Join(paths.MihomoDir, "inbound-test.yaml")
 		if err := os.WriteFile(tmpCfg, data, 0o600); err != nil {
 			t.Fatalf("write test config: %v", err)
@@ -127,9 +96,7 @@ func TestInboundServiceRenderAllEnabledAndSkipDisabled(t *testing.T) {
 		if err := v.TestConfig(ctx, tmpCfg, paths.MihomoDir, paths.SafePaths()); err != nil {
 			t.Fatalf("real mihomo -t failed: %v", err)
 		}
-	} else {
-		t.Log("mihomo binary not installed locally; skipping live mihomo -t execution")
-	}
+	})
 }
 
 func TestInboundServicePortInUseRejected(t *testing.T) {
@@ -153,69 +120,6 @@ func TestInboundServicePortInUseRejected(t *testing.T) {
 	inbounds, err := st.ListInbounds(ctx, false)
 	if err != nil || len(inbounds) != 0 {
 		t.Fatalf("expected no inbound persisted after port conflict, got len=%d err=%v", len(inbounds), err)
-	}
-}
-
-func TestAllFourProtocolsWithUsersLiveMihomoTest(t *testing.T) {
-	bin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Skip("mihomo binary not installed locally")
-	}
-
-	ctx := context.Background()
-	app, paths, st := newTestInboundApp(t)
-	c, err := app.GenerateSelfSignedCert(ctx, "all-proto-tls", "example.com", 365)
-	if err != nil {
-		t.Fatalf("GenerateSelfSignedCert: %v", err)
-	}
-
-	u, err := st.CreateUser(ctx, "alice", "integration", true)
-	if err != nil {
-		t.Fatalf("CreateUser: %v", err)
-	}
-
-	defs := []store.Inbound{
-		{Name: "vless-live", Protocol: protocol.TypeVLESS, Port: 24443, Enabled: true, ConfigJSON: testVLESSRealityConfigJSON},
-		{Name: "hy2-live", Protocol: protocol.TypeHysteria2, Port: 28443, Enabled: true, CertID: &c.ID},
-		{Name: "tuic-live", Protocol: protocol.TypeTUIC, Port: 29443, Enabled: true, CertID: &c.ID},
-		{Name: "ss-live", Protocol: protocol.TypeSS2022, Port: 29001, Enabled: true},
-	}
-	for _, inDef := range defs {
-		in, err := app.CreateInbound(ctx, inDef)
-		if err != nil {
-			t.Fatalf("create %s: %v", inDef.Name, err)
-		}
-		p, err := protocol.Get(in.Protocol)
-		if err != nil {
-			t.Fatalf("protocol.Get(%s): %v", in.Protocol, err)
-		}
-		key, cred, err := p.GenerateCredential(u.Username, in.ConfigJSON)
-		if err != nil {
-			t.Fatalf("GenerateCredential(%s): %v", in.Protocol, err)
-		}
-		if err := st.UpsertInboundUser(ctx, in.ID, u.ID, key, cred); err != nil {
-			t.Fatalf("UpsertInboundUser(%s): %v", in.Protocol, err)
-		}
-	}
-
-	spec, err := app.inbounds.BuildConfigSpec(ctx, "info", true)
-	if err != nil {
-		t.Fatalf("BuildConfigSpec: %v", err)
-	}
-	if len(spec.Listeners) != 4 {
-		t.Fatalf("expected 4 enabled listeners, got %d", len(spec.Listeners))
-	}
-
-	data, _, err := mihomo.RenderConfig(spec)
-	if err != nil {
-		t.Fatalf("RenderConfig: %v", err)
-	}
-	tmpCfg := filepath.Join(paths.MihomoDir, "all-4-protocols.yaml")
-	if err := os.WriteFile(tmpCfg, data, 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	if err := mihomo.NewExecValidator(bin).TestConfig(ctx, tmpCfg, paths.MihomoDir, paths.SafePaths()); err != nil {
-		t.Fatalf("real mihomo -t failed for 4 protocols with bound user: %v\nYAML:\n%s", err, string(data))
 	}
 }
 
@@ -343,7 +247,8 @@ func TestZeroFrictionCreateAll13ProtocolsAndAutoCert(t *testing.T) {
 		}
 	}
 
-	if bin, err := exec.LookPath("mihomo"); err == nil {
+	t.Run("live_mihomo", func(t *testing.T) {
+		bin := requireMihomo(t)
 		data, _, err := mihomo.RenderConfig(specBound)
 		if err != nil {
 			t.Fatalf("RenderConfig: %v", err)
@@ -355,7 +260,7 @@ func TestZeroFrictionCreateAll13ProtocolsAndAutoCert(t *testing.T) {
 		if err := mihomo.NewExecValidator(bin).TestConfig(ctx, tmpCfg, paths.MihomoDir, paths.SafePaths()); err != nil {
 			t.Fatalf("real mihomo -t failed for all 13 bound protocols: %v\nYAML:\n%s", err, string(data))
 		}
-	}
+	})
 
 	if _, err := app.SetUserEnabled(ctx, u.ID, false); err != nil {
 		t.Fatalf("disable alice: %v", err)

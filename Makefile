@@ -20,6 +20,7 @@ dist:
 
 test:
 	cd web && npm run build
+	cd web && npm test
 	go vet ./...
 	go test -race -count=1 -v ./...
 

@@ -13,46 +13,10 @@ import (
 
 	"github.com/666OS/m-ui/internal/auth"
 	"github.com/666OS/m-ui/internal/config"
-	"github.com/666OS/m-ui/internal/mihomo"
 	"github.com/666OS/m-ui/internal/service"
 	"github.com/666OS/m-ui/internal/store"
 	"github.com/666OS/m-ui/internal/updater"
 )
-
-type stubVersionController struct {
-	version string
-}
-
-func (s stubVersionController) Version(context.Context) (mihomo.VersionInfo, error) {
-	return mihomo.VersionInfo{Version: s.version, Meta: true}, nil
-}
-func (s stubVersionController) ReloadConfig(context.Context, string) error     { return nil }
-func (s stubVersionController) DeleteConnection(context.Context, string) error { return nil }
-
-func newUpdatesTestServer(t *testing.T, muiVer, mihomoVer string, mockClient *updater.Client, nowFn func() time.Time) (*Server, *http.Cookie) {
-	t.Helper()
-	dir := t.TempDir()
-	paths := config.DefaultPaths(dir, dir, "mihomo")
-	st, err := store.Open(context.Background(), paths.DBPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	app := service.NewApp(st, paths, nil, stubVersionController{version: mihomoVer}).WithVersion(muiVer)
-	if _, _, err := app.EnsureAdminInitialized(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	sess, err := app.Sessions().Create("admin", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := NewServer(app, nil)
-	srv.updatesClient = mockClient
-	srv.nowFn = nowFn
-	_ = st.SetSetting(context.Background(), store.SettingMustChangePassword, "false")
-	return srv, &http.Cookie{Name: auth.SessionCookieName, Value: sess.Token}
-}
 
 func TestGetUpdatesAuthAvailableUpToDateAndCache(t *testing.T) {
 	var hits atomic.Int32
@@ -278,7 +242,7 @@ func TestUpdatesCommandIncludesMihomoBinFlag(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		app := service.NewApp(st, paths, nil, stubVersionController{version: "1.19.35"}).WithVersion("v0.1.0")
+		app := service.NewApp(st, paths, nil, &fakeController{version: "1.19.35"}).WithVersion("v0.1.0")
 		client := &updater.Client{HTTPClient: gh.Client(), APIBaseURL: gh.URL, DownloadBaseURL: gh.URL}
 		rep := app.CheckUpdates(context.Background(), client, time.Unix(1_700_000_000, 0), true)
 		_ = st.Close()
@@ -298,7 +262,7 @@ func TestUpdateCoreAuthReadOnlyAndConflict(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	app := service.NewApp(st, paths, nil, stubVersionController{version: "1.19.34"}).WithVersion("v0.1.0")
+	app := service.NewApp(st, paths, nil, &fakeController{version: "1.19.34"}).WithVersion("v0.1.0")
 	if _, _, err := app.EnsureAdminInitialized(ctx); err != nil {
 		t.Fatal(err)
 	}

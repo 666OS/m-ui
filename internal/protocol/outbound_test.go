@@ -453,13 +453,6 @@ func TestOutboundSchemasSSOT(t *testing.T) {
 	}
 }
 
-func TestOutboundNameRejectsComma(t *testing.T) {
-	_, err := NormalizeAndValidateOutbound(OutboundSpec{Name: "bad,out", Type: OutboundDirect})
-	if err == nil {
-		t.Fatal("expected comma in outbound name to be rejected")
-	}
-}
-
 func TestOutboundNameUsesValidateRouteName(t *testing.T) {
 	for _, bad := range []string{"", ".", "..", "a/b", "/lead", "trail/", `a\b`, `..\etc`, "a,b", "a\nb"} {
 		_, err := NormalizeAndValidateOutbound(OutboundSpec{Name: bad, Type: OutboundDirect})

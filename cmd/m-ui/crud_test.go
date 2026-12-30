@@ -4,84 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/666OS/m-ui/internal/api"
-	"github.com/666OS/m-ui/internal/config"
-	"github.com/666OS/m-ui/internal/mihomo"
-	"github.com/666OS/m-ui/internal/service"
-	"github.com/666OS/m-ui/internal/store"
+	"github.com/666OS/m-ui/internal/mcp"
 )
-
-type stubValidator struct{}
-
-func (stubValidator) TestConfig(context.Context, string, string, string) error { return nil }
-
-type stubController struct{}
-
-func (stubController) Version(context.Context) (mihomo.VersionInfo, error) {
-	return mihomo.VersionInfo{Meta: true, Version: "1.19.35"}, nil
-}
-func (stubController) ReloadConfig(context.Context, string) error     { return nil }
-func (stubController) DeleteConnection(context.Context, string) error { return nil }
-func (stubController) SelectProxy(context.Context, string, string) error { return nil }
-func (stubController) ProxyNows(context.Context) (map[string]string, error) {
-	return map[string]string{}, nil
-}
-
-func startTestAdminServer(t *testing.T) (dataDir, sockDir string, paths config.Paths) {
-	t.Helper()
-	tmp := t.TempDir()
-	dataDir = filepath.Join(tmp, "data")
-	sockDir = filepath.Join(tmp, "run")
-	paths = config.DefaultPaths(dataDir, sockDir, "mihomo")
-	if err := paths.EnsureDirs(); err != nil {
-		t.Fatalf("EnsureDirs: %v", err)
-	}
-	st, err := store.Open(context.Background(), paths.DBPath)
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	pipe := mihomo.NewPipeline(paths, stubValidator{}, stubController{})
-	app := service.NewApp(st, paths, pipe, stubController{})
-
-	ln, err := net.Listen("unix", paths.AdminSocketPath)
-	if err != nil {
-		_ = st.Close()
-		t.Fatalf("net.Listen unix: %v", err)
-	}
-	if err := os.Chmod(paths.AdminSocketPath, 0o600); err != nil {
-		_ = ln.Close()
-		_ = st.Close()
-		t.Fatalf("chmod socket: %v", err)
-	}
-	srv := &http.Server{Handler: api.NewLocalServer(app)}
-	go func() {
-		_ = srv.Serve(ln)
-	}()
-	t.Cleanup(func() {
-		_ = srv.Close()
-		_ = ln.Close()
-		_ = os.Remove(paths.AdminSocketPath)
-		_ = st.Close()
-	})
-	return dataDir, sockDir, paths
-}
-
-func runCLI(t *testing.T, dataDir, sockDir string, args ...string) (int, map[string]any, string) {
-	t.Helper()
-	full := append([]string{"--data-dir", dataDir, "--socket-dir", sockDir, "--json"}, args...)
-	var stdout, stderr bytes.Buffer
-	code := executeRoot(full, &stdout, &stderr)
-	env := decodeEnvelope(t, stdout.String())
-	return code, env, stdout.String()
-}
 
 func TestCRUDLifecycleRedactionAndGuards(t *testing.T) {
 	dataDir, sockDir, paths := startTestAdminServer(t)
@@ -267,5 +202,323 @@ func TestCRUDLifecycleRedactionAndGuards(t *testing.T) {
 		if code != exitOK || env["ok"] != true {
 			t.Fatalf("%v failed: code=%d env=%#v", cmdArgs, code, env)
 		}
+	}
+}
+
+func TestPlanExportApplyDryRunAndUndo(t *testing.T) {
+	dataDir, sockDir, paths := startTestAdminServer(t)
+
+	code, env, _ := runCLI(t, dataDir, sockDir, "user", "add", "--username", "alice", "--note", "orig")
+	if code != exitOK || env["ok"] != true {
+		t.Fatalf("seed user failed: code=%d env=%#v", code, env)
+	}
+	inCfg := `{"schema_version":2,"security":{"mode":"none"},"transport":{"type":"raw"},"options":{"udp":true}}`
+	code, env, _ = runCLI(t, dataDir, sockDir, "inbound", "add", "--name", "socks-in", "--protocol", "socks5", "--listen", "127.0.0.1", "--port", "10818", "--config", inCfg)
+	if code != exitOK || env["ok"] != true {
+		t.Fatalf("seed inbound failed: code=%d env=%#v", code, env)
+	}
+
+	redactedFile := filepath.Join(t.TempDir(), "redacted.yaml")
+	code, env, _ = runCLI(t, dataDir, sockDir, "export", "--out", redactedFile)
+	if code != exitOK || env["data"].(map[string]any)["redacted"] != true {
+		t.Fatalf("export failed: code=%d env=%#v", code, env)
+	}
+	redactedBytes, _ := os.ReadFile(redactedFile)
+	if !strings.Contains(string(redactedBytes), redactedPlaceholder) {
+		t.Fatalf("expected redacted placeholder in export:\n%s", redactedBytes)
+	}
+
+	code, env, _ = runCLI(t, dataDir, sockDir, "apply", "-f", redactedFile, "--dry-run")
+	if code != exitBusinessErr || env["ok"] != false {
+		t.Fatalf("expected redacted apply rejection (exit 1), got code=%d env=%#v", code, env)
+	}
+	if hint, _ := env["hint"].(string); !strings.Contains(hint, "export --reveal") {
+		t.Fatalf("expected hint mentioning export --reveal, got %q", hint)
+	}
+
+	plainFile := filepath.Join(t.TempDir(), "plain.yaml")
+	code, env, _ = runCLI(t, dataDir, sockDir, "export", "--reveal", "--out", plainFile)
+	if code != exitOK || env["data"].(map[string]any)["redacted"] != false {
+		t.Fatalf("export --reveal failed: code=%d env=%#v", code, env)
+	}
+	plainBytes, _ := os.ReadFile(plainFile)
+	if strings.Contains(string(plainBytes), redactedPlaceholder) {
+		t.Fatalf("export --reveal must not contain placeholders:\n%s", plainBytes)
+	}
+
+	edited := strings.Replace(string(plainBytes), "note: orig", "note: edited", 1)
+	editedFile := filepath.Join(t.TempDir(), "edited.yaml")
+	if err := os.WriteFile(editedFile, []byte(edited), 0o600); err != nil {
+		t.Fatalf("WriteFile edited: %v", err)
+	}
+	code, env, _ = runCLI(t, dataDir, sockDir, "apply", "-f", editedFile, "--dry-run")
+	if code != exitOK {
+		t.Fatalf("apply --dry-run failed: code=%d env=%#v", code, env)
+	}
+	resData := env["data"].(map[string]any)
+	if resData["dry_run"] != true || resData["applied"] != false || resData["preflight_ok"] != true {
+		t.Fatalf("unexpected dry-run result: %#v", resData)
+	}
+	code, env, _ = runCLI(t, dataDir, sockDir, "user", "get", "alice")
+	if code != exitOK || env["data"].(map[string]any)["user"].(map[string]any)["note"] != "orig" {
+		t.Fatalf("dry-run mutated DB: %#v", env)
+	}
+	if entries, err := os.ReadDir(paths.BackupsDir); err == nil && len(entries) != 0 {
+		t.Fatalf("dry-run created snapshot(s): %v", entries)
+	}
+
+	code, env, _ = runCLI(t, dataDir, sockDir, "apply", "-f", editedFile)
+	if code != exitOK {
+		t.Fatalf("apply failed: code=%d env=%#v", code, env)
+	}
+	resData = env["data"].(map[string]any)
+	if resData["applied"] != true || resData["snapshot_name"] == "" {
+		t.Fatalf("unexpected apply result: %#v", resData)
+	}
+	code, env, _ = runCLI(t, dataDir, sockDir, "user", "get", "alice")
+	if code != exitOK || env["data"].(map[string]any)["user"].(map[string]any)["note"] != "edited" {
+		t.Fatalf("expected updated note after apply, got %#v", env)
+	}
+
+	code, env, _ = runCLI(t, dataDir, sockDir, "undo")
+	if code != exitUsageErr || env["error"] != "usage_error" {
+		t.Fatalf("expected exit 2 for undo without --yes, got code=%d env=%#v", code, env)
+	}
+
+	code, env, _ = runCLI(t, dataDir, sockDir, "undo", "--yes")
+	if code != exitOK || env["data"].(map[string]any)["reloaded"] != true {
+		t.Fatalf("undo --yes failed: code=%d env=%#v", code, env)
+	}
+	code, env, _ = runCLI(t, dataDir, sockDir, "user", "get", "alice")
+	if code != exitOK || env["data"].(map[string]any)["user"].(map[string]any)["note"] != "orig" {
+		t.Fatalf("expected original note after undo, got %#v", env)
+	}
+
+	deleteFile := filepath.Join(t.TempDir(), "delete.yaml")
+	deleteYAML := strings.Split(string(plainBytes), "inbounds:")
+	if len(deleteYAML) != 2 {
+		t.Fatalf("unexpected yaml format:\n%s", plainBytes)
+	}
+	delContent := "schema_version: 1\nusers: []\ninbounds:" + deleteYAML[1]
+	if err := os.WriteFile(deleteFile, []byte(delContent), 0o600); err != nil {
+		t.Fatalf("WriteFile delete: %v", err)
+	}
+	code, env, _ = runCLI(t, dataDir, sockDir, "apply", "-f", deleteFile)
+	if code != exitUsageErr || env["error"] != "usage_error" {
+		t.Fatalf("expected exit 2 for apply with deletes and no --yes, got code=%d env=%#v", code, env)
+	}
+}
+
+func TestTokenAuditAndDiagnoseCLI(t *testing.T) {
+	dataDir, sockDir, _ := startTestAdminServer(t)
+
+	code, env, _ := runCLI(t, dataDir, sockDir, "token", "add", "--name", "bot-1", "--role", "read", "--expires", "24h")
+	if code != exitOK || env["ok"] != true {
+		t.Fatalf("token add failed: code=%d env=%#v", code, env)
+	}
+	plainTok, _ := env["data"].(map[string]any)["plain_token"].(string)
+	if !strings.HasPrefix(plainTok, "mui_") {
+		t.Fatalf("expected mui_ prefix in plain_token, got %q", plainTok)
+	}
+
+	code, env, rawList := runCLI(t, dataDir, sockDir, "token", "list")
+	if code != exitOK || strings.Contains(rawList, plainTok) {
+		t.Fatalf("token list leaked plaintext or failed: code=%d raw=%s", code, rawList)
+	}
+
+	code, env, _ = runCLI(t, dataDir, sockDir, "token", "revoke", "bot-1")
+	if code != exitUsageErr || env["error"] != "usage_error" {
+		t.Fatalf("expected exit 2 for token revoke without --yes, got code=%d env=%#v", code, env)
+	}
+	code, env, _ = runCLI(t, dataDir, sockDir, "token", "revoke", "bot-1", "--yes")
+	if code != exitOK || env["ok"] != true {
+		t.Fatalf("token revoke --yes failed: code=%d env=%#v", code, env)
+	}
+
+	code, env, rawAudit := runCLI(t, dataDir, sockDir, "audit", "--limit", "10", "--source", "cli")
+	if code != exitOK || env["ok"] != true {
+		t.Fatalf("audit failed: code=%d env=%#v", code, env)
+	}
+	if strings.Contains(rawAudit, plainTok) {
+		t.Fatalf("audit log leaked plaintext token: %s", rawAudit)
+	}
+	entries := env["data"].([]any)
+	if len(entries) < 2 {
+		t.Fatalf("expected at least 2 audit entries (token add + revoke), got %#v", entries)
+	}
+
+	code, env, _ = runCLI(t, dataDir, sockDir, "diagnose", "--user", "missing")
+	if code != exitOK {
+		t.Fatalf("diagnose missing failed: code=%d env=%#v", code, env)
+	}
+	if !hasIssueCode(env, "user_not_found") {
+		t.Fatalf("expected user_not_found issue, got %#v", env)
+	}
+
+	past := time.Now().Add(-2 * time.Hour).Unix()
+	code, env, _ = runCLI(t, dataDir, sockDir, "user", "add", "--username", "bob", "--enabled=false", "--expires-at", fmt.Sprintf("%d", past))
+	if code != exitOK {
+		t.Fatalf("user add bob failed: code=%d env=%#v", code, env)
+	}
+	code, env, _ = runCLI(t, dataDir, sockDir, "diagnose", "--user", "bob")
+	if code != exitOK {
+		t.Fatalf("diagnose bob failed: code=%d env=%#v", code, env)
+	}
+	for _, want := range []string{"user_disabled", "user_expired", "no_inbound_binding"} {
+		if !hasIssueCode(env, want) {
+			t.Fatalf("expected issue %q in diagnose bob, got %#v", want, env)
+		}
+	}
+
+	inCfg := `{"schema_version":2,"security":{"mode":"none"},"transport":{"type":"raw"},"options":{"udp":true}}`
+	code, env, _ = runCLI(t, dataDir, sockDir, "inbound", "add", "--name", "socks-off", "--protocol", "socks5", "--listen", "127.0.0.1", "--port", "10828", "--enabled=false", "--config", inCfg)
+	if code != exitOK {
+		t.Fatalf("inbound add socks-off failed: code=%d env=%#v", code, env)
+	}
+	code, env, _ = runCLI(t, dataDir, sockDir, "user", "update", "bob", "--inbounds", "socks-off", "--clear-expires", "--enabled=true")
+	if code != exitOK {
+		t.Fatalf("user update bob failed: code=%d env=%#v", code, env)
+	}
+	code, env, _ = runCLI(t, dataDir, sockDir, "diagnose", "--user", "bob")
+	if code != exitOK {
+		t.Fatalf("diagnose bob (disabled inbound) failed: code=%d env=%#v", code, env)
+	}
+	if !hasIssueCode(env, "all_bound_inbounds_disabled") {
+		t.Fatalf("expected all_bound_inbounds_disabled, got %#v", env)
+	}
+}
+
+func hasIssueCode(env map[string]any, code string) bool {
+	data, _ := env["data"].(map[string]any)
+	issues, _ := data["issues"].([]any)
+	for _, raw := range issues {
+		m, _ := raw.(map[string]any)
+		if m["code"] == code {
+			return true
+		}
+	}
+	return false
+}
+
+func TestMCPOverAdminSocket(t *testing.T) {
+	dataDir, sockDir, _ := startTestAdminServer(t)
+
+	code, env, _ := runCLI(t, dataDir, sockDir, "token", "add", "--name", "mcp-r", "--role", "read")
+	if code != exitOK {
+		t.Fatalf("token add read failed: %#v", env)
+	}
+	readTok := env["data"].(map[string]any)["plain_token"].(string)
+
+	code, env, _ = runCLI(t, dataDir, sockDir, "token", "add", "--name", "mcp-w", "--role", "write")
+	if code != exitOK {
+		t.Fatalf("token add write failed: %#v", env)
+	}
+	writeTok := env["data"].(map[string]any)["plain_token"].(string)
+
+	opts := &cliOpts{dataDir: dataDir, socketDir: sockDir, mihomoBin: "mihomo", listen: "127.0.0.1:26660"}
+	srv := newMCPServerFromOpts(opts)
+
+	resp, _ := srv.HandleRequest(context.Background(), mcp.Principal{Role: "admin", TokenName: "test"}, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	rb, _ := json.Marshal(resp)
+	var listResp struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rb, &listResp); err != nil {
+		t.Fatalf("unmarshal tools/list: %v", err)
+	}
+	if len(listResp.Result.Tools) != 12 {
+		t.Fatalf("expected exactly 12 MCP tools, got %d: %s", len(listResp.Result.Tools), rb)
+	}
+	seen := map[string]bool{}
+	for _, tr := range listResp.Result.Tools {
+		seen[tr.Name] = true
+	}
+	for _, forbidden := range []string{"delete_all", "uninstall", "reset_admin", "undo", "revoke_token", "create_token", "core", "core_install", "core_update", "update"} {
+		if seen[forbidden] {
+			t.Fatalf("forbidden tool %q must never be exposed by MCP", forbidden)
+		}
+	}
+
+	h := srv.HTTPHandler()
+	call := func(tok, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:26661/", strings.NewReader(body))
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+
+	if rr := call("", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bearer token, got %d", rr.Code)
+	}
+
+	rr := call(readTok, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_user","arguments":{"username":"nope"}}}`)
+	var rpcResp map[string]any
+	_ = json.Unmarshal(rr.Body.Bytes(), &rpcResp)
+	if rpcResp["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected read token to be rejected for create_user, got %#v", rpcResp)
+	}
+
+	rr = call(writeTok, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_user","arguments":{"username":"alice","note":"from-mcp"}}}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create_user via MCP failed: code=%d body=%s", rr.Code, rr.Body.String())
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &rpcResp)
+	if rpcResp["result"].(map[string]any)["isError"] != false {
+		t.Fatalf("unexpected MCP create_user error: %#v", rpcResp)
+	}
+	if !strings.Contains(rr.Body.String(), "[REDACTED]") {
+		t.Fatalf("expected sub_token redacted in MCP create_user response: %s", rr.Body.String())
+	}
+
+	code, env, _ = runCLI(t, dataDir, sockDir, "audit", "--source", "mcp", "--limit", "10")
+	if code != exitOK {
+		t.Fatalf("audit --source mcp failed: %#v", env)
+	}
+	audits := env["data"].([]any)
+	if len(audits) == 0 {
+		t.Fatal("expected at least one source=mcp audit entry")
+	}
+	a0 := audits[0].(map[string]any)
+	if a0["source"] != "mcp" || a0["token_name"] != "mcp-w" || a0["action"] != "mcp.create_user" {
+		t.Fatalf("unexpected mcp audit entry: %#v", a0)
+	}
+
+	rr = call(readTok, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_subscription","arguments":{"user":"alice"}}}`)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "[REDACTED]") {
+		t.Fatalf("get_subscription must redact token: %s", rr.Body.String())
+	}
+	rr = call(readTok, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"diagnose","arguments":{"user":"alice"}}}`)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "no_inbound_binding") {
+		t.Fatalf("diagnose should flag no_inbound_binding: %s", rr.Body.String())
+	}
+
+	code, env, _ = runCLI(t, dataDir, sockDir, "audit", "--source", "cli", "--limit", "20")
+	if code != exitOK {
+		t.Fatalf("audit --source cli failed: %#v", env)
+	}
+	for _, raw := range env["data"].([]any) {
+		m := raw.(map[string]any)
+		if m["action"] == "POST /api/users" {
+			t.Fatalf("unexpected duplicate cli audit for MCP create_user: %#v", m)
+		}
+	}
+
+	rr = call(writeTok, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"plan_apply","arguments":{"yaml":"schema_version: 1\nusers: []\ninbounds: []\noutbounds: []\nproxy_groups: []\nrules:\n  items: []\n  match_outbound: DIRECT\nsystem_config:\n  log_level: warning\n  ipv6: false\n  dns:\n    enable: false\n  sniffer:\n    enable: false\n","dry_run":false,"yes":true}}}`)
+	_ = json.Unmarshal(rr.Body.Bytes(), &rpcResp)
+	if rpcResp["result"].(map[string]any)["isError"] != true || !strings.Contains(rr.Body.String(), "forbidden") {
+		t.Fatalf("expected HTTP MCP plan_apply dry_run=false to be forbidden, got %s", rr.Body.String())
+	}
+
+	var stdout, stderr bytes.Buffer
+	code = executeRoot([]string{"mcp", "--http", "0.0.0.0:26661", "--json"}, &stdout, &stderr)
+	if code != exitUsageErr {
+		t.Fatalf("expected exit 2 for non-loopback --http, got %d (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
 	}
 }

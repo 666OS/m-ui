@@ -193,10 +193,7 @@ func TestSnellOutboundSchemaCompileAndSymmetry(t *testing.T) {
 }
 
 func TestSnellMihomoConfigValidation(t *testing.T) {
-	mihomoBin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Fatalf("mihomo binary is required for Snell config validation: %v", err)
-	}
+	mihomoBin := requireMihomo(t)
 
 	tmpDir := t.TempDir()
 	inbounds := []ResolvedInboundIR{

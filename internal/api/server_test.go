@@ -8,153 +8,18 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
-	"github.com/666OS/m-ui/internal/config"
 	"github.com/666OS/m-ui/internal/errs"
-	"github.com/666OS/m-ui/internal/mihomo"
 	"github.com/666OS/m-ui/internal/protocol"
+	"github.com/666OS/m-ui/internal/realityprobe"
 	"github.com/666OS/m-ui/internal/service"
 	"github.com/666OS/m-ui/internal/store"
 )
 
-type stubValidator struct{}
-
-func (stubValidator) TestConfig(context.Context, string, string, string) error { return nil }
-
 const testVLESSRealityConfigJSON = `{"schema_version":2,"security":{"mode":"reality","reality":{"dest":"example.com:443","server_names":["example.com"]}},"transport":{"type":"raw"},"options":{"flow":"xtls-rprx-vision"}}`
-
-type stubController struct {
-	failNext atomic.Bool
-	reloads  atomic.Int32
-	mu       sync.Mutex
-	picks    []string
-}
-
-func (c *stubController) SelectProxy(_ context.Context, group, target string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.picks = append(c.picks, group+"="+target)
-	return nil
-}
-
-func (c *stubController) ProxyNows(context.Context) (map[string]string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	nows := map[string]string{}
-	for _, p := range c.picks {
-		g, t, _ := strings.Cut(p, "=")
-		nows[g] = t
-	}
-	return nows, nil
-}
-
-func (c *stubController) Version(context.Context) (mihomo.VersionInfo, error) {
-	return mihomo.VersionInfo{Meta: true, Version: "v1.19.20"}, nil
-}
-
-func (c *stubController) ReloadConfig(context.Context, string) error {
-	c.reloads.Add(1)
-	if c.failNext.CompareAndSwap(true, false) {
-		return errs.New(errs.CodeConfigReloadFail, "simulated reload failure", "restored previous", nil)
-	}
-	return nil
-}
-
-func (c *stubController) DeleteConnection(context.Context, string) error { return nil }
-
-type apiResp struct {
-	OK      bool            `json:"ok"`
-	Data    json.RawMessage `json:"data"`
-	Error   string          `json:"error"`
-	Message string          `json:"message"`
-	Hint    string          `json:"hint"`
-}
-
-func newTestServer(t *testing.T) (*httptest.Server, *service.App, *stubController, string) {
-	t.Helper()
-	base := t.TempDir()
-	paths := config.DefaultPaths(filepath.Join(base, "data"), filepath.Join(base, "run"), "mihomo")
-	if err := paths.EnsureDirs(); err != nil {
-		t.Fatalf("EnsureDirs: %v", err)
-	}
-	st, err := store.Open(context.Background(), paths.DBPath)
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	ctrl := &stubController{}
-	pipeline := mihomo.NewPipeline(paths, stubValidator{}, ctrl)
-	app := service.NewApp(st, paths, pipeline, ctrl).WithPortChecker(func(string, int, string) error { return nil })
-	initPW, created, err := app.EnsureAdminInitialized(context.Background())
-	if err != nil || !created {
-		t.Fatalf("EnsureAdminInitialized: created=%v err=%v", created, err)
-	}
-
-	ts := httptest.NewServer(NewServer(app, nil))
-	t.Cleanup(ts.Close)
-	return ts, app, ctrl, initPW
-}
-
-func doJSON(t *testing.T, ts *httptest.Server, method, path string, body any, cookie *http.Cookie) (*http.Response, apiResp) {
-	t.Helper()
-	var buf bytes.Buffer
-	if body != nil {
-		_ = json.NewEncoder(&buf).Encode(body)
-	}
-	req, err := http.NewRequest(method, ts.URL+path, &buf)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if cookie != nil {
-		req.AddCookie(cookie)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("do request %s %s: %v", method, path, err)
-	}
-	var out apiResp
-	_ = json.NewDecoder(resp.Body).Decode(&out)
-	_ = resp.Body.Close()
-	return resp, out
-}
-
-func loginAndChangePassword(t *testing.T, ts *httptest.Server, initPW string) *http.Cookie {
-	t.Helper()
-	resp, out := doJSON(t, ts, http.MethodPost, "/api/auth/login", map[string]string{"password": initPW}, nil)
-	if resp.StatusCode != http.StatusOK || !out.OK {
-		t.Fatalf("login failed: status=%d resp=%+v", resp.StatusCode, out)
-	}
-	var cookie *http.Cookie
-	for _, c := range resp.Cookies() {
-		if c.Name == "m_ui_session" {
-			cookie = c
-		}
-	}
-	if cookie == nil || !cookie.HttpOnly {
-		t.Fatalf("expected HttpOnly m_ui_session cookie, got %+v", resp.Cookies())
-	}
-
-	blockedResp, blocked := doJSON(t, ts, http.MethodGet, "/api/inbounds", nil, cookie)
-	if blockedResp.StatusCode != http.StatusForbidden || blocked.Error != errs.CodePasswordChangeReq {
-		t.Fatalf("expected 403 password_change_required, got status=%d resp=%+v", blockedResp.StatusCode, blocked)
-	}
-
-	chResp, chOut := doJSON(t, ts, http.MethodPost, "/api/auth/change-password", map[string]string{
-		"current_password": initPW,
-		"new_password":     "NewStrongPass!123",
-	}, cookie)
-	if chResp.StatusCode != http.StatusOK || !chOut.OK {
-		t.Fatalf("change-password failed: status=%d resp=%+v", chResp.StatusCode, chOut)
-	}
-	return cookie
-}
 
 func TestAuthGuardFourProtocolSubscriptionAndToggle(t *testing.T) {
 	ts, _, _, initPW := newTestServer(t)
@@ -314,11 +179,6 @@ func TestConcurrentWritesAndReloadRollback(t *testing.T) {
 	if err != nil || len(inboundsAfter) != 6 || inboundsAfter[0].Port != inbounds[0].Port {
 		t.Fatalf("expected rollback to keep 6 inbounds and original port %d, got len=%d port=%d err=%v", inbounds[0].Port, len(inboundsAfter), inboundsAfter[0].Port, err)
 	}
-}
-
-func itoa(v int64) string {
-	b, _ := json.Marshal(v)
-	return string(b)
 }
 
 func TestReviewFixesRestartRollbackSessionsAndSecurity(t *testing.T) {
@@ -590,5 +450,117 @@ func TestPublicHostIPv6SettingsAndLinksAPI(t *testing.T) {
 	_, _ = buf.ReadFrom(subResp.Body)
 	if subResp.StatusCode != http.StatusOK || !strings.Contains(buf.String(), "@[2001:db8::10]:28389#") {
 		t.Fatalf("unexpected sub?ip=v6 response: %d %q", subResp.StatusCode, buf.String())
+	}
+}
+
+func TestRealityTargetCheckEndpointBoundaries(t *testing.T) {
+	ts, _, _, initPW := newTestServer(t)
+	srv := ts.Config.Handler.(*Server)
+	cookie := loginAndChangePassword(t, ts, initPW)
+
+	unauthReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/inbounds/reality-targets/check", nil)
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatalf("unauth request failed: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated, got %d", unauthResp.StatusCode)
+	}
+
+	doAuthed := func(method, path, body string) *http.Response {
+		t.Helper()
+		var r *bytes.Reader
+		if body != "" {
+			r = bytes.NewReader([]byte(body))
+		} else {
+			r = bytes.NewReader(nil)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, r)
+		req.AddCookie(cookie)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		return resp
+	}
+
+	if resp := doAuthed(http.MethodPost, "/api/inbounds/reality-targets/check?dest=evil.example:443", ""); resp.StatusCode != http.StatusBadRequest {
+		_ = resp.Body.Close()
+		t.Fatalf("expected 400 on query param, got %d", resp.StatusCode)
+	}
+	if resp := doAuthed(http.MethodPost, "/api/inbounds/reality-targets/check", `{"dest":"evil.example:443"}`); resp.StatusCode != http.StatusBadRequest {
+		_ = resp.Body.Close()
+		t.Fatalf("expected 400 on custom target body, got %d", resp.StatusCode)
+	}
+
+	for _, cfg := range []string{
+		`{"schema_version":2,"security":{"mode":"reality"},"transport":{"type":"raw"},"options":{"flow":"xtls-rprx-vision"}}`,
+		`{"schema_version":2,"security":{"mode":"reality","reality":{}},"transport":{"type":"raw"},"options":{"flow":"xtls-rprx-vision"}}`,
+	} {
+		payload, _ := json.Marshal(map[string]any{
+			"name":        "vless-missing-dest",
+			"protocol":    "vless",
+			"listen":      "0.0.0.0",
+			"port":        443,
+			"enabled":     true,
+			"config_json": cfg,
+		})
+		resp := doAuthed(http.MethodPost, "/api/inbounds", string(payload))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for missing reality dest (%s), got %d", cfg, resp.StatusCode)
+		}
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	offlineCat, err := realityprobe.ParseCatalog([]byte(`{"version":1,"reviewed_at":"2026-12-25","source":"test","targets":[{"host":"a.test","port":443,"category":"test","reviewed_at":"2026-12-25","enabled":true}]}`))
+	if err != nil {
+		t.Fatalf("ParseCatalog: %v", err)
+	}
+	srv.realityScanner = realityprobe.NewScannerForTest(offlineCat, func(ctx context.Context) error {
+		once.Do(func() { close(started) })
+		select {
+		case <-release:
+			return errors.New("offline")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+
+	done := make(chan *http.Response, 1)
+	go func() {
+		done <- doAuthed(http.MethodPost, "/api/inbounds/reality-targets/check", `{}`)
+	}()
+	<-started
+
+	resp429 := doAuthed(http.MethodPost, "/api/inbounds/reality-targets/check", "")
+	_ = resp429.Body.Close()
+	if resp429.StatusCode != http.StatusTooManyRequests || strings.TrimSpace(resp429.Header.Get("Retry-After")) == "" {
+		close(release)
+		<-done
+		t.Fatalf("expected 429 with Retry-After, got status=%d retry=%q", resp429.StatusCode, resp429.Header.Get("Retry-After"))
+	}
+
+	close(release)
+	respDone := <-done
+	defer respDone.Body.Close()
+	if respDone.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on honest null fallback, got %d", respDone.StatusCode)
+	}
+	var env struct {
+		OK   bool                    `json:"ok"`
+		Data realityprobe.ScanReport `json:"data"`
+	}
+	if err := json.NewDecoder(respDone.Body).Decode(&env); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	if !env.OK || env.Data.Selected != nil || env.Data.EligibleCount != 0 {
+		t.Fatalf("expected honest null fallback with no microsoft default, got %+v", env)
 	}
 }

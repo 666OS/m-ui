@@ -1,28 +1,9 @@
 package protocol
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 )
-
-func makeSemanticJSON(t *testing.T, sec SecuritySpec, tr TransportSpec, opts any) string {
-	t.Helper()
-	bOpts, err := json.Marshal(opts)
-	if err != nil {
-		t.Fatalf("marshal opts: %v", err)
-	}
-	b, err := json.Marshal(SemanticConfigV2{
-		SchemaVersion: SemanticSchemaVersion,
-		Security:      sec,
-		Transport:     tr,
-		Options:       bOpts,
-	})
-	if err != nil {
-		t.Fatalf("marshal env: %v", err)
-	}
-	return string(b)
-}
 
 func TestAnyTLSPositiveAndNegative(t *testing.T) {
 	p := AnyTLS{}

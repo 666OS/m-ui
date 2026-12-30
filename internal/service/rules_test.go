@@ -99,10 +99,7 @@ func mihomoCheck(t *testing.T, bin, mihomoDir string, yamlBytes []byte) {
 }
 
 func TestRulesLiveMihomoCoversAllTypesAndMatch(t *testing.T) {
-	bin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Fatalf("mihomo binary required for live validation: %v", err)
-	}
+	bin := requireMihomo(t)
 	ctx := context.Background()
 	app, paths, _, _, _ := newTestApp(t)
 

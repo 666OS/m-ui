@@ -112,6 +112,17 @@ func TestShareLinkSelfSignedVsImported(t *testing.T) {
 			wantSelf:  []string{"tls=1", "allowInsecure=1"},
 			forbidImp: []string{"allowInsecure=", "insecure=", "allow_insecure=", "pinSHA256="},
 		},
+		{
+			name: "vmess",
+			ir: ClientProxyIR{
+				Protocol: TypeVMess,
+				Name:     "vmess",
+				Server:   "example.com",
+				Port:     443,
+				UUID:     "11111111-1111-4111-8111-111111111111",
+				Security: SecuritySpec{Mode: SecurityTLS},
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -122,17 +133,39 @@ func TestShareLinkSelfSignedVsImported(t *testing.T) {
 			if err != nil {
 				t.Fatalf("self_signed EncodeShareLink: %v", err)
 			}
-			for _, sub := range tc.wantSelf {
-				if !strings.Contains(selfLink, sub) {
-					t.Fatalf("self_signed %s link missing %q: %s", tc.name, sub, selfLink)
-				}
-			}
-
 			impIR := tc.ir
 			impIR.Security.Cert = importedCert
 			impLink, err := EncodeShareLink(impIR)
 			if err != nil {
 				t.Fatalf("imported EncodeShareLink: %v", err)
+			}
+			if tc.ir.Protocol == TypeVMess {
+				decodeVMess := func(link string) map[string]string {
+					t.Helper()
+					raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(link, "vmess://"))
+					if err != nil {
+						t.Fatalf("decode vmess: %v", err)
+					}
+					var out map[string]string
+					if err := json.Unmarshal(raw, &out); err != nil {
+						t.Fatalf("unmarshal vmess: %v", err)
+					}
+					return out
+				}
+				selfPayload := decodeVMess(selfLink)
+				if selfPayload["allowInsecure"] != "1" || selfPayload["sni"] != "example.com" {
+					t.Fatalf("expected vmess self_signed allowInsecure=1 and sni=example.com, got %+v", selfPayload)
+				}
+				caPayload := decodeVMess(impLink)
+				if _, exists := caPayload["allowInsecure"]; exists || caPayload["sni"] != "example.com" {
+					t.Fatalf("expected vmess CA cert without allowInsecure and with sni=example.com, got %+v", caPayload)
+				}
+				return
+			}
+			for _, sub := range tc.wantSelf {
+				if !strings.Contains(selfLink, sub) {
+					t.Fatalf("self_signed %s link missing %q: %s", tc.name, sub, selfLink)
+				}
 			}
 			for _, sub := range tc.forbidImp {
 				if strings.Contains(impLink, sub) {
@@ -268,82 +301,6 @@ func TestShareLinkSNIAllProtocolsAndPriority(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestVMessAndSocks5SelfSignedVsCA(t *testing.T) {
-	decodeVMess := func(t *testing.T, link string) map[string]string {
-		t.Helper()
-		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(link, "vmess://"))
-		if err != nil {
-			t.Fatalf("decode vmess: %v", err)
-		}
-		var out map[string]string
-		if err := json.Unmarshal(raw, &out); err != nil {
-			t.Fatalf("unmarshal vmess: %v", err)
-		}
-		return out
-	}
-
-	vmessBase := ClientProxyIR{
-		Protocol: TypeVMess,
-		Name:     "vmess",
-		Server:   "example.com",
-		Port:     443,
-		UUID:     "11111111-1111-4111-8111-111111111111",
-		Security: SecuritySpec{Mode: SecurityTLS},
-	}
-	vmessSelf := vmessBase
-	vmessSelf.Security.Cert = &CertRef{Source: "self_signed", CommonName: "example.com"}
-	selfLink, err := EncodeShareLink(vmessSelf)
-	if err != nil {
-		t.Fatalf("vmess self_signed: %v", err)
-	}
-	selfPayload := decodeVMess(t, selfLink)
-	if selfPayload["allowInsecure"] != "1" || selfPayload["sni"] != "example.com" {
-		t.Fatalf("expected vmess self_signed allowInsecure=1 and sni=example.com, got %+v", selfPayload)
-	}
-
-	vmessCA := vmessBase
-	vmessCA.Security.Cert = &CertRef{Source: "imported", CommonName: "example.com"}
-	caLink, err := EncodeShareLink(vmessCA)
-	if err != nil {
-		t.Fatalf("vmess imported: %v", err)
-	}
-	caPayload := decodeVMess(t, caLink)
-	if _, exists := caPayload["allowInsecure"]; exists || caPayload["sni"] != "example.com" {
-		t.Fatalf("expected vmess CA cert without allowInsecure and with sni=example.com, got %+v", caPayload)
-	}
-
-	socksBase := ClientProxyIR{
-		Protocol: TypeSocks5,
-		Name:     "socks5",
-		Server:   "example.com",
-		Port:     1081,
-		Username: "alice",
-		Password: "pw",
-		Security: SecuritySpec{Mode: SecurityTLS},
-	}
-	socksSelf := socksBase
-	socksSelf.Security.Cert = &CertRef{Source: "self_signed", CommonName: "example.com"}
-	sSelfLink, err := EncodeShareLink(socksSelf)
-	if err != nil {
-		t.Fatalf("socks5 self_signed: %v", err)
-	}
-	sSelfU, _ := url.Parse(sSelfLink)
-	if sSelfU.Query().Get("allowInsecure") != "1" || sSelfU.Query().Get("sni") != "example.com" {
-		t.Fatalf("expected socks5 self_signed allowInsecure=1 and sni=example.com, got %s", sSelfLink)
-	}
-
-	socksCA := socksBase
-	socksCA.Security.Cert = &CertRef{Source: "imported", CommonName: "example.com"}
-	sCALink, err := EncodeShareLink(socksCA)
-	if err != nil {
-		t.Fatalf("socks5 imported: %v", err)
-	}
-	sCAU, _ := url.Parse(sCALink)
-	if sCAU.Query().Has("allowInsecure") || sCAU.Query().Get("sni") != "example.com" {
-		t.Fatalf("expected socks5 CA cert without allowInsecure and with sni=example.com, got %s", sCALink)
 	}
 }
 

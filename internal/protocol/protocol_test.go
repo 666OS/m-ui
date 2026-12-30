@@ -379,36 +379,6 @@ func TestReviewProtocolFixes(t *testing.T) {
 		t.Fatal("expected duplicate SS2022 user_psk to be rejected")
 	}
 
-	ipv6 := "2001:db8::1"
-	vp, _ := Get(TypeVLESS)
-	vCfg := testVLESSRealityConfig(t)
-	vKey, vCred, _ := vp.GenerateCredential("alice", vCfg)
-	vLink, err := vp.ShareLink(Node{Name: "v", Protocol: TypeVLESS, Port: 443, ConfigJSON: vCfg}, UserBinding{Username: "alice", InboundKey: vKey, CredentialJSON: vCred}, ipv6)
-	if err != nil || !strings.Contains(vLink, "@[2001:db8::1]:443") {
-		t.Fatalf("expected bracketed IPv6 in VLESS link, got %q err=%v", vLink, err)
-	}
-
-	hCfg, _ := hp.Defaults()
-	hKey, hCred, _ := hp.GenerateCredential("alice", hCfg)
-	hLink, err := hp.ShareLink(Node{Name: "h", Protocol: TypeHysteria2, Port: 8443, Cert: sampleCert(), ConfigJSON: hCfg}, UserBinding{Username: "alice", InboundKey: hKey, CredentialJSON: hCred}, ipv6)
-	if err != nil || !strings.Contains(hLink, "@[2001:db8::1]:8443") {
-		t.Fatalf("expected bracketed IPv6 in Hysteria2 link, got %q err=%v", hLink, err)
-	}
-
-	tp, _ := Get(TypeTUIC)
-	tCfg, _ := tp.Defaults()
-	tKey, tCred, _ := tp.GenerateCredential("alice", tCfg)
-	tLink, err := tp.ShareLink(Node{Name: "t", Protocol: TypeTUIC, Port: 10004, Cert: sampleCert(), ConfigJSON: tCfg}, UserBinding{Username: "alice", InboundKey: tKey, CredentialJSON: tCred}, ipv6)
-	if err != nil || !strings.Contains(tLink, "@[2001:db8::1]:10004") {
-		t.Fatalf("expected bracketed IPv6 in TUIC link, got %q err=%v", tLink, err)
-	}
-
-	sKey, sCred, _ := sp.GenerateCredential("alice", sCfg)
-	sLink, err := sp.ShareLink(Node{Name: "s", Protocol: TypeSS2022, Port: 10001, ConfigJSON: sCfg}, UserBinding{Username: "alice", InboundKey: sKey, CredentialJSON: sCred}, ipv6)
-	if err != nil || !strings.Contains(sLink, "@[2001:db8::1]:10001") {
-		t.Fatalf("expected bracketed IPv6 in SS2022 link, got %q err=%v", sLink, err)
-	}
-
 	var sc SS2022Config
 	_ = json.Unmarshal([]byte(sCfg), &sc)
 	_, cred2, _ := sp.GenerateCredential("bob", sCfg)

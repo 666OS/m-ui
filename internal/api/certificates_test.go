@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,10 +31,10 @@ func TestCertificateUsageRotateRollbackAndDeleteGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
-	ctrl := &stubController{}
-	pipeline := mihomo.NewPipeline(paths, stubValidator{}, ctrl)
+	ctrl := &fakeController{}
+	pipeline := mihomo.NewPipeline(paths, fakeValidator{}, ctrl)
 	app := service.NewApp(st, paths, pipeline, ctrl).WithPortChecker(func(string, int, string) error { return nil })
 	initPW, _, err := app.EnsureAdminInitialized(ctx)
 	if err != nil {
@@ -158,12 +157,13 @@ func TestCertificateUsageRotateRollbackAndDeleteGuard(t *testing.T) {
 		t.Fatalf("expected failed candidate cert file %s cleaned up", candCertPath)
 	}
 
-	if bin, err := exec.LookPath("mihomo"); err == nil {
+	t.Run("live_mihomo", func(t *testing.T) {
+		bin := requireMihomo(t)
 		v := mihomo.NewExecValidator(bin)
 		if err := v.TestConfig(ctx, paths.ConfigPath, paths.MihomoDir, paths.SafePaths()); err != nil {
 			t.Fatalf("real mihomo -t failed after cert rotate: %v", err)
 		}
-	}
+	})
 
 	delUnusedResp, _ := doJSON(t, ts, http.MethodDelete, "/api/certificates/"+itoa(cUnused.ID), nil, cookie)
 	if delUnusedResp.StatusCode != http.StatusOK {

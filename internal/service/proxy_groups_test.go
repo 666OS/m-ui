@@ -3,65 +3,23 @@ package service
 import (
 	"context"
 	"errors"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
-	"github.com/666OS/m-ui/internal/config"
 	"github.com/666OS/m-ui/internal/errs"
 	"github.com/666OS/m-ui/internal/mihomo"
 	"github.com/666OS/m-ui/internal/protocol"
 	"github.com/666OS/m-ui/internal/store"
 )
 
-type selectController struct {
-	toggleController
-	reloads  atomic.Int32
-	picks    []string
-	onReload func()
-}
-
-func (c *selectController) ReloadConfig(ctx context.Context, p string) error {
-	c.reloads.Add(1)
-	if c.onReload != nil {
-		c.onReload()
-	}
-	return c.toggleController.ReloadConfig(ctx, p)
-}
-
-func (c *selectController) SelectProxy(_ context.Context, group, target string) error {
-	c.picks = append(c.picks, group+"="+target)
-	return nil
-}
-
-func (c *selectController) ProxyNows(context.Context) (map[string]string, error) {
-	return map[string]string{"sel": "out-b"}, nil
-}
-
-func newGroupTestApp(t *testing.T, live bool) (*App, *selectController) {
+func newGroupTestApp(t *testing.T, live bool) (*App, *fakeController) {
 	t.Helper()
-	base := t.TempDir()
-	paths := config.DefaultPaths(filepath.Join(base, "data"), filepath.Join(base, "run"), "mihomo")
-	if err := paths.EnsureDirs(); err != nil {
-		t.Fatalf("EnsureDirs: %v", err)
-	}
-	st, err := store.Open(context.Background(), paths.DBPath)
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	var v mihomo.Validator = &toggleValidator{}
+	var v mihomo.Validator = &fakeValidator{}
 	if live {
-		bin, err := exec.LookPath("mihomo")
-		if err != nil {
-			t.Fatalf("mihomo binary required for live validation: %v", err)
-		}
-		v = mihomo.NewExecValidator(bin)
+		v = mihomo.NewExecValidator(requireMihomo(t))
 	}
-	c := &selectController{}
-	app := NewApp(st, paths, mihomo.NewPipeline(paths, v, c), c).WithPortChecker(func(string, int, string) error { return nil })
+	c := &fakeController{}
+	app, _, _ := newTestAppWith(t, v, c)
 	return app, c
 }
 

@@ -24,9 +24,9 @@ func TestEmbeddedSPAFallbackIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
-	app := service.NewApp(st, paths, mihomo.NewPipeline(paths, stubValidator{}, &stubController{}), &stubController{})
+	app := service.NewApp(st, paths, mihomo.NewPipeline(paths, fakeValidator{}, &fakeController{}), &fakeController{})
 	staticFS, err := web.DistFS()
 	if err != nil {
 		t.Fatalf("web.DistFS: %v", err)

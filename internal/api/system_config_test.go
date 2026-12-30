@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"os/exec"
 	"testing"
 
 	"github.com/666OS/m-ui/internal/config"
@@ -306,16 +305,13 @@ func TestRenderedConfigAndValidateEndpoints(t *testing.T) {
 }
 
 func TestValidateSpecWithRealMihomoBinary(t *testing.T) {
-	bin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Skip("mihomo binary not installed in PATH")
-	}
+	bin := requireMihomo(t)
 	base := t.TempDir()
 	paths := config.DefaultPaths(base+"/data", base+"/run", bin)
 	if err := paths.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	p := mihomo.NewPipeline(paths, mihomo.NewExecValidator(bin), &stubController{})
+	p := mihomo.NewPipeline(paths, mihomo.NewExecValidator(bin), &fakeController{})
 	res, err := p.ValidateSpec(context.Background(), mihomo.ConfigSpec{
 		SocketPath: paths.SocketPath,
 		LogLevel:   "info",

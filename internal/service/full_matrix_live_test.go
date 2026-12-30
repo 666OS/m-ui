@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,10 +14,7 @@ import (
 )
 
 func TestFullSemanticMatrixLiveMihomoTest(t *testing.T) {
-	bin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Skip("mihomo binary not installed locally")
-	}
+	bin := requireMihomo(t)
 
 	ctx := context.Background()
 	app, paths, st := newTestInboundApp(t)
@@ -266,6 +262,9 @@ func TestFullSemanticMatrixLiveMihomoTest(t *testing.T) {
 	spec, err := app.inbounds.BuildConfigSpec(ctx, "info", true)
 	if err != nil {
 		t.Fatalf("BuildConfigSpec: %v", err)
+	}
+	if len(spec.Listeners) != len(nodes) {
+		t.Fatalf("expected %d enabled listeners, got %d", len(nodes), len(spec.Listeners))
 	}
 	data, _, err := mihomo.RenderConfig(spec)
 	if err != nil {

@@ -251,10 +251,7 @@ func TestMieruOutboundValidationAndCompile(t *testing.T) {
 }
 
 func TestMieruMihomoConfigValidation(t *testing.T) {
-	mihomoBin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Fatalf("mihomo binary is required for Mieru config validation: %v", err)
-	}
+	mihomoBin := requireMihomo(t)
 
 	tmpDir := t.TempDir()
 	user := UserBinding{Username: "alice", CredentialJSON: `{"password":"mieru-secret-password"}`}

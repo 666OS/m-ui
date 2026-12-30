@@ -36,7 +36,7 @@ func TestResetAdminPassword(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}
-	defer st2.Close()
+	t.Cleanup(func() { _ = st2.Close() })
 
 	hash, ok, err := st2.GetSetting(ctx, store.SettingAdminPasswordHash)
 	if err != nil || !ok {

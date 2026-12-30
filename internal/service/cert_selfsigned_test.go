@@ -67,11 +67,11 @@ func TestImportedSelfSignedVsCAInLinksAndSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
 	paths := config.DefaultPaths(filepath.Join(dir, "data"), filepath.Join(dir, "run"), "mihomo")
-	ctrl := &recordingController{}
-	pipeline := mihomo.NewPipeline(paths, noopValidatorLimits{}, ctrl)
+	ctrl := &fakeController{}
+	pipeline := mihomo.NewPipeline(paths, &fakeValidator{}, ctrl)
 	app := NewApp(st, paths, pipeline, ctrl).WithPortChecker(func(string, int, string) error { return nil })
 	if err := st.SetSetting(ctx, store.SettingPublicHost, "edge.example.com"); err != nil {
 		t.Fatalf("SetSetting public_host: %v", err)
@@ -166,11 +166,11 @@ func TestAutoCertFallbackForIPPublicHost(t *testing.T) {
 			if err != nil {
 				t.Fatalf("store.Open: %v", err)
 			}
-			defer st.Close()
+			t.Cleanup(func() { _ = st.Close() })
 
 			paths := config.DefaultPaths(filepath.Join(dir, "data"), filepath.Join(dir, "run"), "mihomo")
-			ctrl := &recordingController{}
-			pipeline := mihomo.NewPipeline(paths, noopValidatorLimits{}, ctrl)
+			ctrl := &fakeController{}
+			pipeline := mihomo.NewPipeline(paths, &fakeValidator{}, ctrl)
 			app := NewApp(st, paths, pipeline, ctrl).WithPortChecker(func(string, int, string) error { return nil })
 			if err := st.SetSetting(ctx, store.SettingPublicHost, tc.publicHost); err != nil {
 				t.Fatalf("SetSetting public_host: %v", err)

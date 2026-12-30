@@ -64,7 +64,7 @@ func TestOpenPragmasAndIdempotentMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Open failed: %v", err)
 	}
-	defer s2.Close()
+	t.Cleanup(func() { _ = s2.Close() })
 
 	var migrationsCount int
 	if err := s2.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrationsCount); err != nil {
@@ -81,7 +81,7 @@ func TestConstraintsAndReservedColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
-	defer s.Close()
+	t.Cleanup(func() { _ = s.Close() })
 
 	_, err = s.DB().ExecContext(ctx, `
 		INSERT INTO users (username, sub_token, created_at, updated_at)
@@ -157,7 +157,7 @@ func TestPruneAuditLogs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
-	defer s.Close()
+	t.Cleanup(func() { _ = s.Close() })
 
 	for i := 0; i < 12; i++ {
 		if err := s.CreateAuditLog(ctx, AuditLog{
@@ -184,5 +184,71 @@ func TestPruneAuditLogs(t *testing.T) {
 	}
 	if rows[0].ID != 12 || rows[4].ID != 8 {
 		t.Fatalf("expected newest IDs 12..8 retained, got %d..%d", rows[0].ID, rows[4].ID)
+	}
+}
+
+func TestRestoreFromSnapshotRestoresRuleProviders(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "live.db")
+	snapPath := filepath.Join(dir, "snap.db")
+
+	st, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	if _, err := st.CreateRuleProvider(ctx, RuleProvider{
+		Name:            "cn_domain",
+		Type:            "http",
+		Behavior:        "domain",
+		Format:          "yaml",
+		URL:             "https://example.com/cn.yaml",
+		Path:            "rule_providers/cn_domain.yaml",
+		IntervalSeconds: 86400,
+		SizeLimit:       16 * 1024 * 1024,
+		Enabled:         true,
+	}); err != nil {
+		t.Fatalf("CreateRuleProvider: %v", err)
+	}
+	if err := st.FlushTrafficBatch(ctx, nil, nil, "2026-12-22", TrafficDelta{Up: 100, Down: 200}); err != nil {
+		t.Fatalf("FlushTrafficBatch: %v", err)
+	}
+	if err := st.VacuumInto(ctx, snapPath); err != nil {
+		t.Fatalf("VacuumInto: %v", err)
+	}
+
+	if _, err := st.db.ExecContext(ctx, "DELETE FROM rule_providers;"); err != nil {
+		t.Fatalf("delete rule_providers: %v", err)
+	}
+	if _, err := st.db.ExecContext(ctx, "DELETE FROM traffic_daily;"); err != nil {
+		t.Fatalf("delete traffic_daily: %v", err)
+	}
+	if _, err := st.CreateRuleProvider(ctx, RuleProvider{
+		Name:     "extra_only",
+		Type:     "inline",
+		Behavior: "domain",
+		Format:   "yaml",
+		Payload:  ".example.com",
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("CreateRuleProvider extra: %v", err)
+	}
+
+	if err := st.RestoreFromSnapshot(ctx, snapPath); err != nil {
+		t.Fatalf("RestoreFromSnapshot: %v", err)
+	}
+
+	got, err := st.ListRuleProviders(ctx, false)
+	if err != nil {
+		t.Fatalf("ListRuleProviders: %v", err)
+	}
+	if len(got) != 1 || got[0].Name != "cn_domain" || got[0].URL != "https://example.com/cn.yaml" {
+		t.Fatalf("expected restored rule_provider cn_domain, got %+v", got)
+	}
+	daily, err := st.GetTrafficDaily(ctx, "2026-12-22")
+	if err != nil || daily.Up != 100 || daily.Down != 200 {
+		t.Fatalf("expected restored traffic_daily {100,200}, got %+v err=%v", daily, err)
 	}
 }

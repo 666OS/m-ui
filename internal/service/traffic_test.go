@@ -112,7 +112,7 @@ func TestStreamConnectionsAndResetTrafficIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
 	u, err := st.CreateUser(ctx, "alice", "test", true)
 	if err != nil {
@@ -253,9 +253,9 @@ func TestFlushTrafficAndResetUserTrafficConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
-	app := NewApp(st, config.DefaultPaths(dir, dir, "mihomo"), nil, &recordingController{})
+	app := NewApp(st, config.DefaultPaths(dir, dir, "mihomo"), nil, &fakeController{})
 	u, err := app.CreateUser(ctx, "alice", "", true)
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
@@ -362,10 +362,10 @@ func TestRenameUserAndUnbindInboundKicksAndAttribution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
-	ctrl := &recordingController{}
-	pipeline := mihomo.NewPipeline(paths, noopValidatorLimits{}, ctrl)
+	ctrl := &fakeController{}
+	pipeline := mihomo.NewPipeline(paths, &fakeValidator{}, ctrl)
 	app := NewApp(st, paths, pipeline, ctrl).WithPortChecker(func(string, int, string) error { return nil })
 
 	c, err := app.GenerateSelfSignedCert(ctx, "tls-main", "example.com", 365)
@@ -526,7 +526,7 @@ func TestGetOverviewIncludesRatesAndNoConnectionsLeak(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
 	app := NewApp(st, paths, nil, mockOverviewController{
 		ver: mihomo.VersionInfo{Version: "v1.19.35", Meta: true},
@@ -846,5 +846,57 @@ func TestTrafficStatsInboundDailyMonthlyAndRestore(t *testing.T) {
 	jan, err := st.GetTrafficMonthly(ctx, "2026-01")
 	if err != nil || jan.Up != 45 || jan.Down != 65 {
 		t.Fatalf("expected 2026-01 monthly {45,65}, got %+v err=%v", jan, err)
+	}
+}
+
+func TestParseProcVmRSS(t *testing.T) {
+	cases := []struct {
+		name string
+		data string
+		want int64
+	}{
+		{
+			name: "valid status output",
+			data: "Name:\tmihomo\nVmPeak:\t123456 kB\nVmRSS:\t  45678 kB\nThreads:\t12\n",
+			want: 45678 * 1024,
+		},
+		{
+			name: "zero value",
+			data: "VmRSS:\t0 kB\n",
+			want: 0,
+		},
+		{
+			name: "missing field",
+			data: "Name:\tmihomo\nVmSize:\t99999 kB\n",
+			want: 0,
+		},
+		{
+			name: "invalid non-numeric value",
+			data: "VmRSS:\tabc kB\n",
+			want: 0,
+		},
+		{
+			name: "negative value",
+			data: "VmRSS:\t-10 kB\n",
+			want: 0,
+		},
+		{
+			name: "empty value",
+			data: "VmRSS:\t\n",
+			want: 0,
+		},
+		{
+			name: "empty input",
+			data: "",
+			want: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseProcVmRSS([]byte(tc.data)); got != tc.want {
+				t.Fatalf("parseProcVmRSS(%q) = %d, want %d", tc.name, got, tc.want)
+			}
+		})
 	}
 }

@@ -1,68 +1,19 @@
 package protocol
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
-	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/666OS/m-ui/internal/errs"
 	"gopkg.in/yaml.v3"
 )
-
-func writeTestSelfSignedCert(t *testing.T, dir, cn string) *CertRef {
-	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: cn},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     []string{cn},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
-	if err != nil {
-		t.Fatalf("create cert: %v", err)
-	}
-	keyDER, err := x509.MarshalECPrivateKey(priv)
-	if err != nil {
-		t.Fatalf("marshal key: %v", err)
-	}
-	certPath := filepath.Join(dir, "server.crt")
-	keyPath := filepath.Join(dir, "server.key")
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	if err := os.WriteFile(certPath, certPEM, 0o600); err != nil {
-		t.Fatalf("write cert: %v", err)
-	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
-		t.Fatalf("write key: %v", err)
-	}
-	return &CertRef{
-		ID:         1,
-		CertPath:   certPath,
-		KeyPath:    keyPath,
-		CommonName: cn,
-	}
-}
 
 func TestTrustTunnelProtocolRegistryAndValidation(t *testing.T) {
 	p, err := Get(TypeTrustTunnel)
@@ -376,10 +327,7 @@ func TestTrustTunnelOutboundValidationAndCompile(t *testing.T) {
 }
 
 func TestTrustTunnelMihomoConfigValidation(t *testing.T) {
-	mihomoBin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Fatalf("mihomo binary is required for TrustTunnel config validation: %v", err)
-	}
+	mihomoBin := requireMihomo(t)
 
 	tmpDir := t.TempDir()
 	cert := writeTestSelfSignedCert(t, tmpDir, "tt.example.com")

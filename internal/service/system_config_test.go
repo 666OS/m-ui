@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,33 +18,15 @@ import (
 	"github.com/666OS/m-ui/internal/store"
 )
 
-type hookValidator struct {
-	fn func(ctx context.Context) error
-}
-
-func (h *hookValidator) TestConfig(ctx context.Context, _, _, _ string) error {
-	return h.fn(ctx)
-}
-
 func newSystemConfigTestApp(t *testing.T, v mihomo.Validator) *App {
 	t.Helper()
-	base := t.TempDir()
-	paths := config.DefaultPaths(filepath.Join(base, "data"), filepath.Join(base, "run"), "mihomo")
-	if err := paths.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.Open(context.Background(), paths.DBPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	c := &selectController{}
-	return NewApp(st, paths, mihomo.NewPipeline(paths, v, c), c)
+	app, _, _ := newTestAppWith(t, v, &fakeController{})
+	return app
 }
 
 func TestSystemConfigDefaultsEmitDNSAndOmitSnifferYAML(t *testing.T) {
 	ctx := context.Background()
-	app := newSystemConfigTestApp(t, &toggleValidator{})
+	app := newSystemConfigTestApp(t, &fakeValidator{})
 
 	spec, err := app.BuildInitialConfigSpec(ctx)
 	if err != nil {
@@ -83,7 +64,7 @@ func TestSystemConfigDefaultsEmitDNSAndOmitSnifferYAML(t *testing.T) {
 
 func TestSystemConfigRollbackOnReloadFail(t *testing.T) {
 	ctx := context.Background()
-	v := &toggleValidator{}
+	v := &fakeValidator{}
 	app := newSystemConfigTestApp(t, v)
 
 	initial, err := app.GetSystemConfig(ctx)
@@ -169,7 +150,7 @@ func TestSystemConfigRollbackFailureReturnsCodeConfigRollback(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = rawDB.Close() })
 
-	v := &hookValidator{
+	v := &fakeValidator{
 		fn: func(ctx context.Context) error {
 			if _, trigErr := rawDB.ExecContext(ctx, `
 				CREATE TRIGGER block_settings_update
@@ -184,7 +165,7 @@ func TestSystemConfigRollbackFailureReturnsCodeConfigRollback(t *testing.T) {
 		},
 	}
 
-	c := &selectController{}
+	c := &fakeController{}
 	app := NewApp(st, paths, mihomo.NewPipeline(paths, v, c), c)
 
 	next := SystemConfig{
@@ -206,10 +187,7 @@ func TestSystemConfigRollbackFailureReturnsCodeConfigRollback(t *testing.T) {
 }
 
 func TestSystemConfigLiveMihomoValidation(t *testing.T) {
-	bin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Skip("mihomo binary not found")
-	}
+	bin := requireMihomo(t)
 	ctx := context.Background()
 	app := newSystemConfigTestApp(t, mihomo.NewExecValidator(bin))
 

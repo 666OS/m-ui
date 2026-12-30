@@ -8,47 +8,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/666OS/m-ui/internal/auth"
-	"github.com/666OS/m-ui/internal/config"
-	"github.com/666OS/m-ui/internal/mihomo"
 	"github.com/666OS/m-ui/internal/service"
 	"github.com/666OS/m-ui/internal/store"
 )
-
-func newSecurityTestServer(t *testing.T) (*Server, *service.App, *store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	tmp := t.TempDir()
-	paths := config.DefaultPaths(filepath.Join(tmp, "data"), filepath.Join(tmp, "run"), "mihomo")
-	if err := paths.EnsureDirs(); err != nil {
-		t.Fatalf("EnsureDirs: %v", err)
-	}
-	st, err := store.Open(ctx, paths.DBPath)
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	pipe := mihomo.NewPipeline(paths, noopValidator{}, noopController{})
-	app := service.NewApp(st, paths, pipe, noopController{})
-	return NewServer(app, nil), app, st
-}
-
-type noopValidator struct{}
-
-func (noopValidator) TestConfig(context.Context, string, string, string) error { return nil }
-
-type noopController struct{}
-
-func (noopController) Version(context.Context) (mihomo.VersionInfo, error) {
-	return mihomo.VersionInfo{Meta: true, Version: "1.19.35"}, nil
-}
-func (noopController) ReloadConfig(context.Context, string) error     { return nil }
-func (noopController) DeleteConnection(context.Context, string) error { return nil }
 
 func doBearerReq(srv *Server, method, path, token, body string) *httptest.ResponseRecorder {
 	var rBody *bytes.Reader
@@ -192,33 +158,17 @@ func TestBearerAdminEndpointsBlockedAndReadsRedacted(t *testing.T) {
 	}
 }
 
-func TestBearerBlockedOnLogsStreamAndRuleProviderWrites(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	paths := config.DefaultPaths(dir, dir, "mihomo")
-	st, err := store.Open(ctx, paths.DBPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	app := service.NewApp(st, paths, nil, nil)
-	if _, _, err := app.EnsureAdminInitialized(ctx); err != nil {
-		t.Fatal(err)
-	}
-	_ = st.SetSetting(ctx, store.SettingMustChangePassword, "false")
-	_, plainToken, err := app.CreateAPIToken(ctx, "admin-tok", "admin", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := NewServer(app, nil)
+func TestBearerBlockedOnAdminOnlyEndpoints(t *testing.T) {
+	srv, _, _, plainToken := newOSSSecurityTestServer(t)
 
 	checks := []struct {
 		method string
 		path   string
 		body   string
 	}{
+		{http.MethodGet, "/api/system/logs", ""},
 		{http.MethodGet, "/api/system/logs/stream", ""},
+		{http.MethodPost, "/api/users/1/reset-token", ""},
 		{http.MethodPost, "/api/rule-providers", `{}`},
 		{http.MethodPut, "/api/rule-providers/1", `{}`},
 		{http.MethodPatch, "/api/rule-providers/1/enabled", `{"enabled":false}`},
@@ -228,7 +178,9 @@ func TestBearerBlockedOnLogsStreamAndRuleProviderWrites(t *testing.T) {
 	for _, tc := range checks {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Authorization", "Bearer "+plainToken)
-		req.Header.Set("Content-Type", "application/json")
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		rr := httptest.NewRecorder()
 		srv.ServeHTTP(rr, req)
 		if rr.Code != http.StatusForbidden {
@@ -388,34 +340,6 @@ func TestSystemRestartAuthAndExecution(t *testing.T) {
 	}
 }
 
-func newOSSSecurityTestServer(t *testing.T) (*Server, *service.App, *http.Cookie, string) {
-	t.Helper()
-	ctx := context.Background()
-	dir := t.TempDir()
-	paths := config.DefaultPaths(dir, dir, "mihomo")
-	st, err := store.Open(ctx, paths.DBPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	app := service.NewApp(st, paths, nil, nil)
-	if _, _, err := app.EnsureAdminInitialized(ctx); err != nil {
-		t.Fatal(err)
-	}
-	_ = st.SetSetting(ctx, store.SettingMustChangePassword, "false")
-	sess, err := app.Sessions().Create("admin", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, plainTok, err := app.CreateAPIToken(ctx, "sec-admin", "admin", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := NewServer(app, nil)
-	return srv, app, &http.Cookie{Name: auth.SessionCookieName, Value: sess.Token}, plainTok
-}
-
 func TestSecurityHeadersAndHSTS(t *testing.T) {
 	srv, _, _, _ := newOSSSecurityTestServer(t)
 
@@ -442,27 +366,6 @@ func TestSecurityHeadersAndHSTS(t *testing.T) {
 	srv.ServeHTTP(tlsRR, tlsReq)
 	if got := tlsRR.Header().Get("Strict-Transport-Security"); !strings.Contains(got, "max-age=31536000") {
 		t.Fatalf("expected HSTS on HTTPS, got %q", got)
-	}
-}
-
-func TestBearerBlockedOnLogsAndResetToken(t *testing.T) {
-	srv, _, _, tok := newOSSSecurityTestServer(t)
-
-	for _, tc := range []struct {
-		method string
-		path   string
-	}{
-		{http.MethodGet, "/api/system/logs"},
-		{http.MethodGet, "/api/system/logs/stream"},
-		{http.MethodPost, "/api/users/1/reset-token"},
-	} {
-		req := httptest.NewRequest(tc.method, tc.path, nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
-		rr := httptest.NewRecorder()
-		srv.ServeHTTP(rr, req)
-		if rr.Code != http.StatusForbidden {
-			t.Fatalf("%s %s with Bearer: expected 403, got %d (%s)", tc.method, tc.path, rr.Code, rr.Body.String())
-		}
 	}
 }
 

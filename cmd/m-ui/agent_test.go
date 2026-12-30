@@ -70,7 +70,7 @@ func TestContextNoSecretLeakage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
 	secretPW := "SUPER_SECRET_ADMIN_HASH_XYZ"
 	secretSubToken := "SECRET_SUB_TOKEN_987654321"

@@ -1,58 +1,16 @@
 package protocol
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
-	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"gopkg.in/yaml.v3"
 )
-
-func generateTestCertFiles(t *testing.T, dir string) (certPath, keyPath string) {
-	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	tmpl := x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "example.com"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     []string{"example.com"},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
-	if err != nil {
-		t.Fatalf("create cert: %v", err)
-	}
-	keyDER, err := x509.MarshalECPrivateKey(priv)
-	if err != nil {
-		t.Fatalf("marshal key: %v", err)
-	}
-	certPath = filepath.Join(dir, "cert.pem")
-	keyPath = filepath.Join(dir, "key.pem")
-	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
-		t.Fatalf("write cert: %v", err)
-	}
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-		t.Fatalf("write key: %v", err)
-	}
-	return certPath, keyPath
-}
 
 func TestVMessProtocolRegistryAndValidation(t *testing.T) {
 	p, err := Get(TypeVMess)
@@ -229,13 +187,11 @@ func TestVMessOutboundValidationAndCompile(t *testing.T) {
 }
 
 func TestVMessMihomoConfigValidation(t *testing.T) {
-	mihomoBin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Fatalf("mihomo binary is required for VMess config validation: %v", err)
-	}
+	mihomoBin := requireMihomo(t)
 
 	tmpDir := t.TempDir()
-	certPath, keyPath := generateTestCertFiles(t, tmpDir)
+	certRef := writeTestSelfSignedCert(t, tmpDir, "example.com")
+	certPath, keyPath := certRef.CertPath, certRef.KeyPath
 	priv, pub, err := GenerateRealityKeypair()
 	if err != nil {
 		t.Fatalf("GenerateRealityKeypair: %v", err)

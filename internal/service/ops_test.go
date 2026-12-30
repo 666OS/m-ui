@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -20,41 +21,6 @@ import (
 	"github.com/666OS/m-ui/internal/store"
 )
 
-type fakeDoctorValidator struct{ err error }
-
-func (f fakeDoctorValidator) TestConfig(context.Context, string, string, string) error { return f.err }
-
-type fakeDoctorController struct{ err error }
-
-func (f fakeDoctorController) Version(context.Context) (mihomo.VersionInfo, error) {
-	if f.err != nil {
-		return mihomo.VersionInfo{}, f.err
-	}
-	return mihomo.VersionInfo{Meta: true, Version: "v1.19.20"}, nil
-}
-func (f fakeDoctorController) ReloadConfig(context.Context, string) error { return nil }
-func (f fakeDoctorController) DeleteConnection(context.Context, string) error {
-	return nil
-}
-
-type opsStubController struct {
-	failReload bool
-}
-
-func (c *opsStubController) Version(context.Context) (mihomo.VersionInfo, error) {
-	return mihomo.VersionInfo{Meta: true, Version: "v1.19.20"}, nil
-}
-
-func (c *opsStubController) ReloadConfig(context.Context, string) error {
-	if c.failReload {
-		c.failReload = false
-		return os.ErrInvalid
-	}
-	return nil
-}
-
-func (c *opsStubController) DeleteConnection(context.Context, string) error { return nil }
-
 func TestSettingsPersistAndRollback(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -66,10 +32,10 @@ func TestSettingsPersistAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
-	ctrl := &opsStubController{}
-	pipeline := mihomo.NewPipeline(paths, fakeDoctorValidator{}, ctrl)
+	ctrl := &fakeController{reloadErr: os.ErrInvalid}
+	pipeline := mihomo.NewPipeline(paths, &fakeValidator{}, ctrl)
 	app := NewApp(st, paths, pipeline, ctrl)
 
 	s, err := app.GetSettings(ctx)
@@ -106,7 +72,7 @@ func TestSettingsPersistAndRollback(t *testing.T) {
 		t.Fatalf("partial update clobbered runtime settings: %+v", afterHost)
 	}
 
-	ctrl.failReload = true
+	ctrl.failReload.Store(true)
 	warn := "warning"
 	ipv6False := false
 	if _, err := app.UpdateSettings(ctx, UpdateSettingsInput{LogLevel: &warn, IPv6: &ipv6False}); err == nil {
@@ -245,7 +211,7 @@ func TestBackupAndRestoreLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen restored DB: %v", err)
 	}
-	defer restored.Close()
+	t.Cleanup(func() { _ = restored.Close() })
 	restoredVal, _, _ := restored.GetSetting(ctx, store.SettingPublicHost)
 	if restoredVal != "before-restore.example.com" {
 		t.Fatalf("expected restored value before-restore.example.com, got %q", restoredVal)
@@ -263,7 +229,7 @@ func TestFailClosedReferencesAndSetOutboundEnabledNoOp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 	app := NewApp(st, paths, nil, nil)
 
 	ob, err := app.CreateOutbound(ctx, store.Outbound{Name: "out-1", Type: "direct", Enabled: true})
@@ -328,7 +294,7 @@ func TestDoctorHealthyAndFailures(t *testing.T) {
 	defer ln.Close()
 	_ = os.Chmod(paths.SocketPath, 0o600)
 
-	report := RunDoctor(ctx, paths, fakeDoctorValidator{}, fakeDoctorController{}, time.Now())
+	report := RunDoctor(ctx, paths, &fakeValidator{}, &fakeController{}, time.Now())
 	if !report.OK || report.Failed != 0 {
 		t.Fatalf("expected healthy doctor report (warnings allowed), got %+v", report)
 	}
@@ -340,7 +306,7 @@ func TestDoctorHealthyAndFailures(t *testing.T) {
 	if err := os.WriteFile(paths.ConfigPath, []byte(unsafeCfg), 0o600); err != nil {
 		t.Fatalf("write unsafe config: %v", err)
 	}
-	badReport := RunDoctor(ctx, paths, fakeDoctorValidator{}, fakeDoctorController{}, time.Now())
+	badReport := RunDoctor(ctx, paths, &fakeValidator{}, &fakeController{}, time.Now())
 	if badReport.OK || badReport.Failed == 0 {
 		t.Fatalf("expected security boundary check to fail, got %+v", badReport)
 	}
@@ -354,7 +320,7 @@ func TestChangePasswordRemovesInitialPasswordFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
 	app := NewApp(st, paths, nil, nil)
 	initPW, created, err := app.EnsureAdminInitialized(ctx)
@@ -445,5 +411,89 @@ func TestPublicHostIPv6SettingsAndUserLinks(t *testing.T) {
 	updated2, err := app.UpdateSettings(ctx, UpdateSettingsInput{PublicHost: &h4BracketedV6})
 	if err != nil || updated2.PublicHost != "2001:db8::20" {
 		t.Fatalf("expected bracketed public_host IPv6 normalized to 2001:db8::20, got %q err=%v", updated2.PublicHost, err)
+	}
+}
+
+func TestNextDoctorIntervalFastRecovery(t *testing.T) {
+	if got := nextDoctorInterval(DoctorReport{OK: true, Warnings: 0}); got != 60*time.Second {
+		t.Fatalf("expected 60s steady-state interval when healthy, got %v", got)
+	}
+	if got := nextDoctorInterval(DoctorReport{OK: true, Warnings: 1}); got != 5*time.Second {
+		t.Fatalf("expected 5s fast recovery interval on warning, got %v", got)
+	}
+	if got := nextDoctorInterval(DoctorReport{OK: false, Failed: 1}); got != 5*time.Second {
+		t.Fatalf("expected 5s fast recovery interval on failure, got %v", got)
+	}
+}
+
+func TestValidatePanelPathsRejectsUnsafePublicURL(t *testing.T) {
+	badURLs := []string{
+		"https://user:pass@sub.example.com",
+		"https://sub.example.com?token=abc",
+		"https://sub.example.com#frag",
+		"https://sub.example.com/\nX-Evil: 1",
+		"https://sub.example.com/with space",
+		"ftp://sub.example.com",
+	}
+	for _, u := range badURLs {
+		if _, err := ValidatePanelPaths("/panel/", "/sub/", u); err == nil {
+			t.Fatalf("expected unsafe public_url %q to be rejected", u)
+		}
+	}
+
+	pp, err := ValidatePanelPaths("/panel/", "/sub/", "https://sub.example.com/")
+	if err != nil {
+		t.Fatalf("expected valid public_url allowed, got %v", err)
+	}
+	if pp.PublicURL != "https://sub.example.com" {
+		t.Fatalf("expected trailing slash trimmed, got %q", pp.PublicURL)
+	}
+}
+
+func TestSubCacheSkipsUntrustedFallbackHost(t *testing.T) {
+	ctx := context.Background()
+	app, _, _, _, _ := newTestApp(t)
+
+	u, err := app.CreateUser(ctx, "sub-cache-u", "", true)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	// Without public_host configured, rotating fallbackHost must not populate subCache.
+	for i := 0; i < 10; i++ {
+		if _, err := app.RenderSubscriptionCached(ctx, u.SubToken, "base64", fmt.Sprintf("evil-%d.example", i), "ipv4"); err != nil {
+			t.Fatalf("RenderSubscriptionCached %d: %v", i, err)
+		}
+	}
+	snap, err := app.loadStateSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("loadStateSnapshot: %v", err)
+	}
+	snap.subMu.Lock()
+	count := len(snap.subCache)
+	snap.subMu.Unlock()
+	if count != 0 {
+		t.Fatalf("expected subCache to stay empty without public_host, got %d entries", count)
+	}
+
+	// With public_host configured, subscription response is cached under that host.
+	if _, err := app.SetPublicHost(ctx, "panel.example.com"); err != nil {
+		t.Fatalf("SetPublicHost: %v", err)
+	}
+	if _, err := app.RenderSubscriptionCached(ctx, u.SubToken, "base64", "evil-a.example", "ipv4"); err != nil {
+		t.Fatalf("RenderSubscriptionCached with public_host: %v", err)
+	}
+	if _, err := app.RenderSubscriptionCached(ctx, u.SubToken, "base64", "evil-b.example", "ipv4"); err != nil {
+		t.Fatalf("RenderSubscriptionCached with public_host #2: %v", err)
+	}
+	snap, err = app.loadStateSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("loadStateSnapshot after public_host: %v", err)
+	}
+	snap.subMu.Lock()
+	count = len(snap.subCache)
+	snap.subMu.Unlock()
+	if count != 1 {
+		t.Fatalf("expected 1 cached entry with public_host configured, got %d", count)
 	}
 }

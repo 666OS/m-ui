@@ -218,10 +218,7 @@ func TestShadowQUICOutboundSchemaCompileAndSymmetry(t *testing.T) {
 }
 
 func TestShadowQUICMihomoConfigValidation(t *testing.T) {
-	mihomoBin, err := exec.LookPath("mihomo")
-	if err != nil {
-		t.Fatalf("mihomo binary is required for ShadowQUIC config validation: %v", err)
-	}
+	mihomoBin := requireMihomo(t)
 
 	tmpDir := t.TempDir()
 	users := []UserBinding{{Username: "alice", CredentialJSON: `{"password":"secret-password"}`}}

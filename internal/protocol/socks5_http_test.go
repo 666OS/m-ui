@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -25,7 +24,7 @@ func TestSocks5ValidationBuildAndShareLink(t *testing.T) {
 	udpFalse := false
 	plainNode := Node{
 		ID: 1, Name: "socks-plain", Protocol: TypeSocks5, Listen: "127.0.0.1", Port: 1080, Enabled: true,
-		ConfigJSON: mustSemanticJSON(t, SecuritySpec{Mode: SecurityNone}, TransportSpec{Type: TransportRaw}, Socks5Config{UDP: &udpFalse}),
+		ConfigJSON: makeSemanticJSON(t, SecuritySpec{Mode: SecurityNone}, TransportSpec{Type: TransportRaw}, Socks5Config{UDP: &udpFalse}),
 	}
 	listener, err := p.BuildListener(plainNode, users)
 	if err != nil {
@@ -62,7 +61,7 @@ func TestSocks5ValidationBuildAndShareLink(t *testing.T) {
 
 	tlsNode := Node{
 		ID: 2, Name: "socks-tls", Protocol: TypeSocks5, Listen: "0.0.0.0", Port: 1081, Enabled: true, Cert: certRef,
-		ConfigJSON: mustSemanticJSON(t, SecuritySpec{Mode: SecurityTLS}, TransportSpec{Type: TransportRaw}, Socks5Config{}),
+		ConfigJSON: makeSemanticJSON(t, SecuritySpec{Mode: SecurityTLS}, TransportSpec{Type: TransportRaw}, Socks5Config{}),
 	}
 	tlsListener, err := p.BuildListener(tlsNode, users)
 	if err != nil {
@@ -96,22 +95,22 @@ func TestSocks5ValidationBuildAndShareLink(t *testing.T) {
 	}{
 		{
 			name:  "tls without cert",
-			node:  Node{Name: "s", Protocol: TypeSocks5, Listen: "0.0.0.0", Port: 1080, ConfigJSON: mustSemanticJSON(t, SecuritySpec{Mode: SecurityTLS}, TransportSpec{Type: TransportRaw}, Socks5Config{})},
+			node:  Node{Name: "s", Protocol: TypeSocks5, Listen: "0.0.0.0", Port: 1080, ConfigJSON: makeSemanticJSON(t, SecuritySpec{Mode: SecurityTLS}, TransportSpec{Type: TransportRaw}, Socks5Config{})},
 			users: users,
 		},
 		{
 			name:  "reality unsupported",
-			node:  Node{Name: "s", Protocol: TypeSocks5, Listen: "0.0.0.0", Port: 1080, ConfigJSON: mustSemanticJSON(t, SecuritySpec{Mode: SecurityReality}, TransportSpec{Type: TransportRaw}, Socks5Config{})},
+			node:  Node{Name: "s", Protocol: TypeSocks5, Listen: "0.0.0.0", Port: 1080, ConfigJSON: makeSemanticJSON(t, SecuritySpec{Mode: SecurityReality}, TransportSpec{Type: TransportRaw}, Socks5Config{})},
 			users: users,
 		},
 		{
 			name:  "ws unsupported",
-			node:  Node{Name: "s", Protocol: TypeSocks5, Listen: "0.0.0.0", Port: 1080, ConfigJSON: mustSemanticJSON(t, SecuritySpec{Mode: SecurityNone}, TransportSpec{Type: TransportWS, WSPath: "/"}, Socks5Config{})},
+			node:  Node{Name: "s", Protocol: TypeSocks5, Listen: "0.0.0.0", Port: 1080, ConfigJSON: makeSemanticJSON(t, SecuritySpec{Mode: SecurityNone}, TransportSpec{Type: TransportWS, WSPath: "/"}, Socks5Config{})},
 			users: users,
 		},
 		{
 			name:  "port range unsupported",
-			node:  Node{Name: "s", Protocol: TypeSocks5, Listen: "0.0.0.0", Port: 1080, PortSpec: "1080-1085", ConfigJSON: mustSemanticJSON(t, SecuritySpec{Mode: SecurityNone}, TransportSpec{Type: TransportRaw}, Socks5Config{})},
+			node:  Node{Name: "s", Protocol: TypeSocks5, Listen: "0.0.0.0", Port: 1080, PortSpec: "1080-1085", ConfigJSON: makeSemanticJSON(t, SecuritySpec{Mode: SecurityNone}, TransportSpec{Type: TransportRaw}, Socks5Config{})},
 			users: users,
 		},
 		{
@@ -150,7 +149,7 @@ func TestHTTPValidationBuildAndShareLink(t *testing.T) {
 
 	plainNode := Node{
 		ID: 10, Name: "http-plain", Protocol: TypeHTTP, Listen: "127.0.0.1", Port: 8080, Enabled: true,
-		ConfigJSON: mustSemanticJSON(t, SecuritySpec{Mode: SecurityNone}, TransportSpec{Type: TransportRaw}, HTTPConfig{}),
+		ConfigJSON: makeSemanticJSON(t, SecuritySpec{Mode: SecurityNone}, TransportSpec{Type: TransportRaw}, HTTPConfig{}),
 	}
 	listener, err := p.BuildListener(plainNode, users)
 	if err != nil {
@@ -184,7 +183,7 @@ func TestHTTPValidationBuildAndShareLink(t *testing.T) {
 
 	tlsNode := Node{
 		ID: 11, Name: "http-tls", Protocol: TypeHTTP, Listen: "0.0.0.0", Port: 8443, Enabled: true, Cert: certRef,
-		ConfigJSON: mustSemanticJSON(t, SecuritySpec{Mode: SecurityTLS}, TransportSpec{Type: TransportRaw}, HTTPConfig{}),
+		ConfigJSON: makeSemanticJSON(t, SecuritySpec{Mode: SecurityTLS}, TransportSpec{Type: TransportRaw}, HTTPConfig{}),
 	}
 	tlsListener, err := p.BuildListener(tlsNode, users)
 	if err != nil {
@@ -201,28 +200,10 @@ func TestHTTPValidationBuildAndShareLink(t *testing.T) {
 		t.Fatalf("unexpected tls http share link: %q", tlsLink)
 	}
 
-	if err := p.ValidateNode(Node{Name: "h", Protocol: TypeHTTP, Listen: "0.0.0.0", Port: 8080, ConfigJSON: mustSemanticJSON(t, SecuritySpec{Mode: SecurityTLS}, TransportSpec{Type: TransportRaw}, HTTPConfig{})}, users); err == nil {
+	if err := p.ValidateNode(Node{Name: "h", Protocol: TypeHTTP, Listen: "0.0.0.0", Port: 8080, ConfigJSON: makeSemanticJSON(t, SecuritySpec{Mode: SecurityTLS}, TransportSpec{Type: TransportRaw}, HTTPConfig{})}, users); err == nil {
 		t.Fatal("expected error for HTTP TLS without cert")
 	}
-	if err := p.ValidateNode(Node{Name: "h", Protocol: TypeHTTP, Listen: "0.0.0.0", Port: 8080, ConfigJSON: mustSemanticJSON(t, SecuritySpec{Mode: SecurityNone}, TransportSpec{Type: TransportGRPC, GRPCServiceName: "g"}, HTTPConfig{})}, users); err == nil {
+	if err := p.ValidateNode(Node{Name: "h", Protocol: TypeHTTP, Listen: "0.0.0.0", Port: 8080, ConfigJSON: makeSemanticJSON(t, SecuritySpec{Mode: SecurityNone}, TransportSpec{Type: TransportGRPC, GRPCServiceName: "g"}, HTTPConfig{})}, users); err == nil {
 		t.Fatal("expected error for HTTP gRPC transport")
 	}
-}
-
-func mustSemanticJSON(t *testing.T, sec SecuritySpec, tr TransportSpec, opts any) string {
-	t.Helper()
-	bOpts, err := json.Marshal(opts)
-	if err != nil {
-		t.Fatalf("marshal opts: %v", err)
-	}
-	b, err := json.Marshal(SemanticConfigV2{
-		SchemaVersion: SemanticSchemaVersion,
-		Security:      sec,
-		Transport:     tr,
-		Options:       bOpts,
-	})
-	if err != nil {
-		t.Fatalf("marshal semantic config: %v", err)
-	}
-	return string(b)
 }
